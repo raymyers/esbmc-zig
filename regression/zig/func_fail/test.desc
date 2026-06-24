@@ -1,0 +1,4 @@
+CORE
+main.zig
+--no-unwinding-assertions
+^VERIFICATION FAILED$

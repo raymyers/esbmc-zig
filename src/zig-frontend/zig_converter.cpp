@@ -2,81 +2,532 @@
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/expr_util.h>
 #include <util/std_types.h>
 
-#include <map>
+#include <cctype>
 #include <stdexcept>
 
-// All integers in this milestone are modelled as C `int` (32-bit signed).
-static typet zig_int_type()
+using json = nlohmann::json;
+
+locationt zig_converter::loc(const json &n) const
 {
-  return int_type();
+  locationt l;
+  l.set_file(filename);
+  if (n.contains("line") && n["line"].is_number())
+    l.set_line(n["line"].get<unsigned>());
+  return l;
+}
+
+typet zig_converter::zig_type(const std::string &name) const
+{
+  if (name == "bool")
+    return bool_type();
+  if (name == "void")
+    return empty_typet();
+  // usize/isize are pointer-width (64-bit in this build).
+  if (name == "usize")
+    return unsignedbv_typet(config.ansi_c.pointer_width());
+  if (name == "isize")
+    return signedbv_typet(config.ansi_c.pointer_width());
+  // iN / uN integer types (i8, u32, i128, ...).
+  if ((name[0] == 'i' || name[0] == 'u') && name.size() > 1)
+  {
+    bool all_digits = true;
+    for (size_t i = 1; i < name.size(); ++i)
+      if (!isdigit(static_cast<unsigned char>(name[i])))
+        all_digits = false;
+    if (all_digits)
+    {
+      unsigned width = std::stoul(name.substr(1));
+      return name[0] == 'i' ? typet(signedbv_typet(width))
+                            : typet(unsignedbv_typet(width));
+    }
+  }
+  throw std::runtime_error("unsupported Zig type: " + name);
+}
+
+exprt zig_converter::coerce(const exprt &e, const typet &target) const
+{
+  if (e.type() == target)
+    return e;
+  return typecast_exprt(e, target);
+}
+
+exprt zig_converter::to_bool(const exprt &e) const
+{
+  if (e.type().is_bool())
+    return e;
+  return binary_relation_exprt(e, "notequal", from_integer(BigInt(0), e.type()));
 }
 
 void zig_converter::convert()
 {
   filename = ast.value("filename", std::string("zig"));
+  const json &fns = ast.at("functions");
 
-  locationt location;
-  location.set_file(filename);
-
-  code_blockt body;
-
-  for (const auto &stmt : ast.at("statements"))
+  // Pass 1: register every function signature so calls can resolve forward
+  // references; keep the in-context symbol pointers for body filling.
+  std::vector<symbolt *> fn_syms;
+  for (const json &fn : fns)
   {
-    const std::string kind = stmt.at("kind").get<std::string>();
+    const std::string name = fn.at("name").get<std::string>();
 
-    if (kind == "decl")
+    code_typet ft;
+    ft.return_type() = fn.at("return_type").is_null()
+                         ? typet(empty_typet())
+                         : zig_type(fn.at("return_type").get<std::string>());
+    for (const json &p : fn.at("params"))
     {
-      const std::string name = stmt.at("name").get<std::string>();
-      const std::string id = "zig::main::" + name;
-
-      if (context.find_symbol(id) != nullptr)
-        throw std::runtime_error("duplicate Zig declaration: " + name);
-
-      // Resolve the initializer before recording the local, so a decl cannot
-      // refer to itself (`const x = x;` must fail as an unknown identifier).
-      exprt value = convert_expr(stmt.at("value"));
-
-      symbolt symbol;
-      symbol.mode = "C";
-      symbol.set_type(zig_int_type());
-      symbol.name = name;
-      symbol.id = id;
-      symbol.lvalue = true;
-      symbol.static_lifetime = false;
-      symbol.file_local = true;
-      symbol.is_extern = false;
-      symbol.location = location;
-      symbol.module = filename;
-
-      const symbolt *added = context.move_symbol_to_context(symbol);
-      locals[name] = added;
-
-      exprt sym = symbol_expr(*added);
-      code_declt decl(sym);
-      decl.location() = location;
-      body.move_to_operands(decl);
-
-      code_assignt assign(sym, value);
-      assign.location() = location;
-      body.move_to_operands(assign);
+      typet pt = p.at("type").is_null()
+                   ? int_type()
+                   : zig_type(p.at("type").get<std::string>());
+      code_typet::argumentt arg;
+      arg.type() = pt;
+      const std::string pname = p.at("name").get<std::string>();
+      const std::string pid = "zig:@F@" + name + "@" + pname;
+      arg.cmt_base_name(pname);
+      arg.cmt_identifier(pid);
+      arg.identifier(pid);
+      ft.arguments().push_back(arg);
     }
-    else if (kind == "assert")
-    {
-      exprt cond = to_bool(convert_expr(stmt.at("cond")));
-      code_assertt assertion(cond);
-      assertion.location() = location;
-      body.move_to_operands(assertion);
-    }
-    else
-    {
-      throw std::runtime_error("unsupported Zig statement kind: " + kind);
-    }
+
+    symbolt sym;
+    sym.mode = "C";
+    sym.id = "zig:@F@" + name;
+    sym.name = name;
+    sym.set_type(ft);
+    sym.lvalue = true;
+    sym.is_extern = false;
+    sym.file_local = false;
+    sym.location = loc(fn);
+    sym.module = filename;
+
+    symbolt *added = context.move_symbol_to_context(sym);
+    if (functions.count(name))
+      throw std::runtime_error("duplicate Zig function: " + name);
+    functions[name] = added;
+    fn_syms.push_back(added);
   }
 
-  // Build the universal entry symbol __ESBMC_main.
+  // Pass 2: convert bodies.
+  size_t i = 0;
+  for (const json &fn : fns)
+    convert_function(fn, *fn_syms[i++]);
+
+  build_harness();
+}
+
+void zig_converter::convert_function(const json &fn, symbolt &fn_symbol)
+{
+  cur_fn = fn.at("name").get<std::string>();
+  cur_ret_type = to_code_type(fn_symbol.get_type()).return_type();
+  scope.clear();
+
+  // Register parameter symbols in the current scope.
+  for (const json &p : fn.at("params"))
+  {
+    const std::string pname = p.at("name").get<std::string>();
+    const std::string pid = "zig:@F@" + cur_fn + "@" + pname;
+    typet pt = p.at("type").is_null()
+                 ? int_type()
+                 : zig_type(p.at("type").get<std::string>());
+
+    symbolt ps;
+    ps.mode = "C";
+    ps.id = pid;
+    ps.name = pname;
+    ps.set_type(pt);
+    ps.lvalue = true;
+    ps.file_local = true;
+    ps.is_parameter = true;
+    ps.location = fn_symbol.location;
+    ps.module = filename;
+    scope[pname] = context.move_symbol_to_context(ps);
+  }
+
+  code_blockt body;
+  convert_block(fn.at("body"), body);
+  fn_symbol.set_value(std::move(body));
+}
+
+void zig_converter::convert_block(const json &stmts, code_blockt &block)
+{
+  for (const json &stmt : stmts)
+    convert_stmt(stmt, block);
+}
+
+void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
+{
+  const std::string kind = stmt.at("kind").get<std::string>();
+
+  if (kind == "decl")
+  {
+    const std::string name = stmt.at("name").get<std::string>();
+    const std::string id = "zig:@F@" + cur_fn + "@" + name;
+
+    bool has_type = !stmt.at("type").is_null();
+    typet declared = has_type ? zig_type(stmt.at("type").get<std::string>())
+                              : typet(int_type());
+
+    symbolt s;
+    s.mode = "C";
+    s.id = id;
+    s.name = name;
+    s.lvalue = true;
+    s.file_local = true;
+    s.static_lifetime = false;
+    s.location = loc(stmt);
+    s.module = filename;
+
+    if (stmt.at("value").is_null())
+    {
+      // Uninitialised `var x: T = undefined;`-style; symex treats it as nondet.
+      s.set_type(declared);
+      const symbolt *added = context.move_symbol_to_context(s);
+      scope[name] = added;
+      code_declt decl(symbol_expr(*added));
+      decl.location() = loc(stmt);
+      block.move_to_operands(decl);
+      return;
+    }
+
+    exprt value =
+      convert_expr(stmt.at("value"), has_type ? &declared : nullptr);
+    typet t = has_type ? declared : value.type();
+    value = coerce(value, t);
+
+    s.set_type(t);
+    const symbolt *added = context.move_symbol_to_context(s);
+    scope[name] = added;
+
+    code_declt decl(symbol_expr(*added));
+    decl.location() = loc(stmt);
+    block.move_to_operands(decl);
+
+    code_assignt assign(symbol_expr(*added), value);
+    assign.location() = loc(stmt);
+    block.move_to_operands(assign);
+    return;
+  }
+
+  if (kind == "assign")
+  {
+    exprt target = convert_expr(stmt.at("target"));
+    exprt value = coerce(convert_expr(stmt.at("value"), &target.type()), target.type());
+    code_assignt assign(target, value);
+    assign.location() = loc(stmt);
+    block.move_to_operands(assign);
+    return;
+  }
+
+  if (kind == "return")
+  {
+    code_returnt ret;
+    if (!stmt.at("value").is_null())
+      ret.return_value() =
+        coerce(convert_expr(stmt.at("value"), &cur_ret_type), cur_ret_type);
+    ret.location() = loc(stmt);
+    block.move_to_operands(ret);
+    return;
+  }
+
+  if (kind == "if")
+  {
+    exprt cond = to_bool(convert_expr(stmt.at("cond")));
+    code_blockt then_block;
+    convert_block(stmt.at("then"), then_block);
+
+    code_ifthenelset ite;
+    ite.cond() = cond;
+    ite.then_case() = then_block;
+    if (!stmt.at("else").is_null())
+    {
+      code_blockt else_block;
+      convert_block(stmt.at("else"), else_block);
+      ite.else_case() = else_block;
+    }
+    ite.location() = loc(stmt);
+    block.move_to_operands(ite);
+    return;
+  }
+
+  if (kind == "while")
+  {
+    exprt cond = to_bool(convert_expr(stmt.at("cond")));
+    code_blockt body_block;
+    convert_block(stmt.at("body"), body_block);
+
+    code_whilet w;
+    w.cond() = cond;
+    w.body() = body_block;
+    w.location() = loc(stmt);
+    block.move_to_operands(w);
+    return;
+  }
+
+  if (kind == "break")
+  {
+    code_breakt b;
+    b.location() = loc(stmt);
+    block.move_to_operands(b);
+    return;
+  }
+
+  if (kind == "continue")
+  {
+    code_continuet c;
+    c.location() = loc(stmt);
+    block.move_to_operands(c);
+    return;
+  }
+
+  if (kind == "block")
+  {
+    code_blockt nested;
+    convert_block(stmt.at("body"), nested);
+    block.move_to_operands(nested);
+    return;
+  }
+
+  if (kind == "expr")
+  {
+    const json &e = stmt.at("value");
+    if (e.at("kind") == "call")
+    {
+      convert_call_stmt(e, block);
+      return;
+    }
+    // Bare expression statement with no effect we model: drop it.
+    return;
+  }
+
+  throw std::runtime_error("unsupported Zig statement kind: " + kind);
+}
+
+void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
+{
+  const std::string callee = call.at("callee").get<std::string>();
+  const json &args = call.at("args");
+
+  // assert / std.debug.assert lower to an ESBMC assertion.
+  if (callee == "assert" || callee == "std.debug.assert")
+  {
+    if (args.size() != 1)
+      throw std::runtime_error("assert expects one argument");
+    code_assertt a(to_bool(convert_expr(args[0])));
+    a.location() = loc(call);
+    block.move_to_operands(a);
+    return;
+  }
+
+  auto it = functions.find(callee);
+  if (it == functions.end())
+    throw std::runtime_error("call to unknown function: " + callee);
+
+  const code_typet &ft = to_code_type(it->second->get_type());
+  code_function_callt fcall;
+  fcall.function() = symbol_expr(*it->second);
+  const auto &params = ft.arguments();
+  for (size_t i = 0; i < args.size(); ++i)
+  {
+    exprt a = convert_expr(args[i]);
+    if (i < params.size())
+      a = coerce(a, params[i].type());
+    fcall.arguments().push_back(a);
+  }
+  fcall.location() = loc(call);
+  block.move_to_operands(fcall);
+}
+
+exprt zig_converter::convert_expr(const json &e, const typet *expected)
+{
+  const std::string kind = e.at("kind").get<std::string>();
+
+  if (kind == "int")
+  {
+    typet t = (expected && (expected->is_signedbv() || expected->is_unsignedbv()))
+                ? *expected
+                : typet(int_type());
+    return from_integer(BigInt(e.at("value").get<long>()), t);
+  }
+
+  if (kind == "bool")
+    return gen_boolean(e.at("value").get<bool>());
+
+  if (kind == "ident")
+  {
+    const std::string name = e.at("name").get<std::string>();
+    auto it = scope.find(name);
+    if (it == scope.end())
+      throw std::runtime_error("unknown Zig identifier: " + name);
+    return symbol_expr(*it->second);
+  }
+
+  if (kind == "unop")
+  {
+    const std::string op = e.at("op").get<std::string>();
+    exprt v = convert_expr(e.at("operand"), expected);
+    if (op == "-")
+    {
+      exprt neg("unary-", v.type());
+      neg.copy_to_operands(v);
+      return neg;
+    }
+    if (op == "!")
+      return not_exprt(to_bool(v));
+    throw std::runtime_error("unsupported Zig unary op: " + op);
+  }
+
+  if (kind == "binop")
+  {
+    const std::string op = e.at("op").get<std::string>();
+
+    if (op == "and" || op == "or")
+    {
+      exprt l = to_bool(convert_expr(e.at("lhs")));
+      exprt r = to_bool(convert_expr(e.at("rhs")));
+      return op == "and" ? exprt(and_exprt(l, r)) : exprt(or_exprt(l, r));
+    }
+
+    exprt lhs = convert_expr(e.at("lhs"), expected);
+    // Give the rhs the lhs type so integer literals match width.
+    typet common = lhs.type();
+    exprt rhs = coerce(convert_expr(e.at("rhs"), &common), common);
+    lhs = coerce(lhs, common);
+
+    // Arithmetic (wrapping `+%` maps to plain arithmetic; ESBMC integers wrap).
+    static const std::map<std::string, irep_idt> arith = {
+      {"+", exprt::plus},
+      {"-", exprt::minus},
+      {"*", exprt::mult},
+      {"/", exprt::div},
+      {"%", "mod"},
+      {"+%", exprt::plus},
+      {"-%", exprt::minus},
+      {"*%", exprt::mult}};
+    auto a = arith.find(op);
+    if (a != arith.end())
+    {
+      exprt result(a->second, common);
+      result.copy_to_operands(lhs, rhs);
+      return result;
+    }
+
+    // Relational -> bool.
+    static const std::map<std::string, irep_idt> rel = {
+      {"==", exprt::equality},
+      {"!=", "notequal"},
+      {"<", "<"},
+      {"<=", "<="},
+      {">", ">"},
+      {">=", ">="}};
+    auto r = rel.find(op);
+    if (r != rel.end())
+      return binary_relation_exprt(lhs, r->second, rhs);
+
+    throw std::runtime_error("unsupported Zig binary op: " + op);
+  }
+
+  if (kind == "builtin")
+  {
+    const std::string name = e.at("name").get<std::string>();
+    const json &args = e.at("args");
+    // @as(T, x): cast x to the named type T.
+    if (name == "@as" && args.size() == 2 && args[0].at("kind") == "ident")
+    {
+      typet t = zig_type(args[0].at("name").get<std::string>());
+      return coerce(convert_expr(args[1], &t), t);
+    }
+    // @intCast(x)/@truncate(x): cast to the expected type.
+    if ((name == "@intCast" || name == "@truncate") && args.size() == 1 &&
+        expected != nullptr)
+      return coerce(convert_expr(args[0]), *expected);
+    throw std::runtime_error("unsupported Zig builtin: " + name);
+  }
+
+  if (kind == "call")
+  {
+    const std::string callee = e.at("callee").get<std::string>();
+    auto it = functions.find(callee);
+    if (it == functions.end())
+      throw std::runtime_error("call to unknown function: " + callee);
+    const code_typet &ft = to_code_type(it->second->get_type());
+    side_effect_expr_function_callt fcall;
+    fcall.function() = symbol_expr(*it->second);
+    fcall.type() = ft.return_type();
+    const auto &params = ft.arguments();
+    const json &args = e.at("args");
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+      exprt a = convert_expr(args[i]);
+      if (i < params.size())
+        a = coerce(a, params[i].type());
+      fcall.arguments().push_back(a);
+    }
+    return fcall;
+  }
+
+  if (kind == "unsupported")
+    throw std::runtime_error(
+      "unsupported Zig expression node: " + e.value("what", std::string("?")));
+
+  throw std::runtime_error("unsupported Zig expression kind: " + kind);
+}
+
+void zig_converter::build_harness()
+{
+  // Pick the entry function: --function, else `main`, else the only function.
+  std::string entry = config.options.get_option("function");
+  if (entry.empty())
+  {
+    if (functions.count("main"))
+      entry = "main";
+    else if (functions.size() == 1)
+      entry = functions.begin()->first;
+    else
+      throw std::runtime_error(
+        "no entry function: specify one with --function");
+  }
+
+  auto it = functions.find(entry);
+  if (it == functions.end())
+    throw std::runtime_error("entry function not found: " + entry);
+
+  const symbolt &entry_sym = *it->second;
+  const code_typet &ft = to_code_type(entry_sym.get_type());
+  locationt l = entry_sym.location;
+
+  code_blockt main_body;
+
+  // Declare a nondeterministic local for each parameter (an undeclared-value
+  // local is explored over all values by symex) and pass them to the entry.
+  code_function_callt call;
+  call.function() = symbol_expr(entry_sym);
+  for (const auto &arg : ft.arguments())
+  {
+    const std::string id = "zig::harness::arg" + std::to_string(tmp_counter++);
+    symbolt s;
+    s.mode = "C";
+    s.id = id;
+    s.name = id;
+    s.set_type(arg.type());
+    s.lvalue = true;
+    s.file_local = true;
+    s.static_lifetime = false;
+    s.location = l;
+    s.module = filename;
+    const symbolt *added = context.move_symbol_to_context(s);
+
+    code_declt decl(symbol_expr(*added));
+    decl.location() = l;
+    main_body.move_to_operands(decl);
+    call.arguments().push_back(symbol_expr(*added));
+  }
+  call.location() = l;
+  main_body.move_to_operands(call);
+
   code_typet main_type;
   main_type.return_type() = empty_typet();
 
@@ -88,72 +539,11 @@ void zig_converter::convert()
   main_symbol.lvalue = true;
   main_symbol.is_extern = false;
   main_symbol.file_local = false;
-  main_symbol.location = location;
+  main_symbol.location = l;
   main_symbol.module = filename;
-  main_symbol.set_value(std::move(body));
+  main_symbol.set_value(std::move(main_body));
 
   if (context.find_symbol("__ESBMC_main") != nullptr)
     throw std::runtime_error("__ESBMC_main is already defined");
   context.move_symbol_to_context(main_symbol);
-}
-
-exprt zig_converter::convert_expr(const nlohmann::json &expr)
-{
-  const std::string kind = expr.at("kind").get<std::string>();
-
-  if (kind == "int")
-    return from_integer(BigInt(expr.at("value").get<long>()), zig_int_type());
-
-  if (kind == "ident")
-  {
-    const std::string name = expr.at("name").get<std::string>();
-    auto it = locals.find(name);
-    if (it == locals.end())
-      throw std::runtime_error("unknown Zig identifier: " + name);
-    return symbol_expr(*it->second);
-  }
-
-  if (kind == "binop")
-  {
-    const std::string op = expr.at("op").get<std::string>();
-    exprt lhs = convert_expr(expr.at("lhs"));
-    exprt rhs = convert_expr(expr.at("rhs"));
-
-    if (op == "+" || op == "-" || op == "*" || op == "/")
-    {
-      irep_idt id = op == "+"   ? exprt::plus
-                    : op == "-" ? exprt::minus
-                    : op == "*" ? exprt::mult
-                                : exprt::div;
-      exprt result(id, zig_int_type());
-      result.copy_to_operands(lhs, rhs);
-      return result;
-    }
-
-    // Relational operators yield a boolean.
-    irep_idt id = op == "=="   ? exprt::equality
-                  : op == "!=" ? irep_idt("notequal")
-                  : op == "<"  ? irep_idt("<")
-                  : op == "<=" ? irep_idt("<=")
-                  : op == ">"  ? irep_idt(">")
-                  : op == ">=" ? irep_idt(">=")
-                               : irep_idt();
-    if (id == irep_idt())
-      throw std::runtime_error("unsupported Zig operator: " + op);
-
-    return binary_relation_exprt(lhs, id, rhs);
-  }
-
-  throw std::runtime_error("unsupported Zig expression kind: " + kind);
-}
-
-exprt zig_converter::to_bool(const exprt &expr)
-{
-  if (expr.type().is_bool())
-    return expr;
-
-  // Zig `assert` takes a bool; if we were handed an integer expression, compare
-  // it against zero so the guard is well-typed.
-  exprt zero = from_integer(BigInt(0), expr.type());
-  return binary_relation_exprt(expr, "notequal", zero);
 }

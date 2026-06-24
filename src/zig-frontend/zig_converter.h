@@ -9,10 +9,10 @@
 #include <map>
 #include <string>
 
-// Minimal Zig -> IRep2 converter for the first milestone: a `main` function
-// whose body is a sequence of integer declarations and `assert(...)` calls over
-// integer arithmetic. Builds a single `__ESBMC_main` entry symbol (ESBMC's
-// universal whole-program entry).
+// Zig -> IRep2 converter (Milestone 2): top-level functions with typed
+// parameters, integer/bool types, control flow (if/while), and a `--function`
+// verification harness that calls the entry function with nondeterministic
+// arguments. Mirrors the Python frontend's direct IRep2 construction.
 class zig_converter
 {
 public:
@@ -24,12 +24,35 @@ public:
   void convert();
 
 private:
-  exprt convert_expr(const nlohmann::json &expr);
-  exprt to_bool(const exprt &expr);
+  // Map a Zig type name ("i32", "u8", "usize", "bool", "void") to an ESBMC type.
+  typet zig_type(const std::string &name) const;
+
+  void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
+  void convert_block(const nlohmann::json &stmts, code_blockt &block);
+  void convert_stmt(const nlohmann::json &stmt, code_blockt &block);
+
+  // expected, when non-null, is the type the surrounding context wants (used to
+  // give integer/bool literals the right width without a redundant cast).
+  exprt convert_expr(const nlohmann::json &e, const typet *expected = nullptr);
+
+  // Statement-position call (assert intrinsic or void call).
+  void convert_call_stmt(const nlohmann::json &call, code_blockt &block);
+
+  exprt coerce(const exprt &e, const typet &target) const;
+  exprt to_bool(const exprt &e) const;
+  locationt loc(const nlohmann::json &n) const;
+
+  // Build __ESBMC_main: call the entry function with nondet arguments.
+  void build_harness();
 
   contextt &context;
   const nlohmann::json &ast;
   std::string filename;
-  // Declared variables in `main`, keyed by name.
-  std::map<std::string, const symbolt *> locals;
+
+  // Current function being converted.
+  std::string cur_fn;
+  typet cur_ret_type;
+  std::map<std::string, const symbolt *> scope;     // var name -> symbol
+  std::map<std::string, const symbolt *> functions; // fn name -> symbol
+  unsigned tmp_counter = 0;
 };
