@@ -336,6 +336,12 @@ void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
     return;
   }
 
+  if (kind == "for")
+  {
+    convert_for(stmt, block);
+    return;
+  }
+
   if (kind == "break")
   {
     code_breakt b;
@@ -373,6 +379,117 @@ void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
   }
 
   throw std::runtime_error("unsupported Zig statement kind: " + kind);
+}
+
+void zig_converter::convert_for(const json &stmt, code_blockt &block)
+{
+  const json &inputs = stmt.at("inputs");
+  const json &captures = stmt.at("captures");
+  if (inputs.size() != 1 || captures.size() != 1)
+    throw std::runtime_error("only single-iterable `for` is supported");
+  const std::string cap = captures[0].get<std::string>();
+  const locationt l = loc(stmt);
+  const json &input = inputs[0];
+
+  auto make_local = [&](const std::string &base, const typet &t) {
+    symbolt s;
+    s.mode = "C";
+    s.id = "zig:@F@" + cur_fn + "@" + base + "$" + std::to_string(tmp_counter++);
+    s.name = base;
+    s.set_type(t);
+    s.lvalue = true;
+    s.file_local = true;
+    s.static_lifetime = false;
+    s.location = l;
+    s.module = filename;
+    return context.move_symbol_to_context(s);
+  };
+
+  // Remember any binding the capture name shadows, to restore it afterwards.
+  const symbolt *shadowed = nullptr;
+  if (auto it = scope.find(cap); it != scope.end())
+    shadowed = it->second;
+
+  code_blockt loop;
+
+  if (input.contains("range"))
+  {
+    const json &r = input.at("range");
+    if (r.at("end").is_null())
+      throw std::runtime_error("unbounded `for` range is not supported");
+
+    exprt start = convert_expr(r.at("start"));
+    typet itype = (start.type().is_signedbv() || start.type().is_unsignedbv())
+                    ? start.type()
+                    : typet(int_type());
+    const symbolt *isym = make_local(cap, itype);
+    exprt ie = symbol_expr(*isym);
+
+    code_declt decl(ie);
+    decl.location() = l;
+    loop.move_to_operands(decl);
+    code_assignt init(ie, coerce(start, itype));
+    init.location() = l;
+    loop.move_to_operands(init);
+
+    exprt end = coerce(convert_expr(r.at("end"), &itype), itype);
+
+    scope[cap] = isym;
+    code_blockt body;
+    convert_block(stmt.at("body"), body);
+    exprt inc(exprt::plus, itype);
+    inc.copy_to_operands(ie, from_integer(BigInt(1), itype));
+    body.copy_to_operands(code_assignt(ie, inc));
+
+    code_whilet w;
+    w.cond() = binary_relation_exprt(ie, "<", end);
+    w.body() = body;
+    w.location() = l;
+    loop.move_to_operands(w);
+  }
+  else
+  {
+    exprt arr = convert_expr(input.at("iter"));
+    if (!arr.type().is_array())
+      throw std::runtime_error("`for` over a non-array is not supported");
+    typet elem = to_array_type(arr.type()).subtype();
+    exprt len = to_array_type(arr.type()).size();
+    typet itype = size_type();
+
+    const symbolt *isym = make_local("__idx", itype);
+    const symbolt *csym = make_local(cap, elem);
+    exprt ie = symbol_expr(*isym);
+    exprt ce = symbol_expr(*csym);
+
+    code_declt di(ie);
+    di.location() = l;
+    loop.move_to_operands(di);
+    loop.copy_to_operands(code_assignt(ie, from_integer(BigInt(0), itype)));
+    code_declt dc(ce);
+    dc.location() = l;
+    loop.move_to_operands(dc);
+
+    scope[cap] = csym;
+    code_blockt body;
+    body.copy_to_operands(code_assignt(ce, index_exprt(arr, ie)));
+    convert_block(stmt.at("body"), body);
+    exprt inc(exprt::plus, itype);
+    inc.copy_to_operands(ie, from_integer(BigInt(1), itype));
+    body.copy_to_operands(code_assignt(ie, inc));
+
+    code_whilet w;
+    w.cond() = binary_relation_exprt(ie, "<", coerce(len, itype));
+    w.body() = body;
+    w.location() = l;
+    loop.move_to_operands(w);
+  }
+
+  if (shadowed)
+    scope[cap] = shadowed;
+  else
+    scope.erase(cap);
+
+  block.move_to_operands(loop);
 }
 
 void zig_converter::convert_call_stmt(const json &call, code_blockt &block)

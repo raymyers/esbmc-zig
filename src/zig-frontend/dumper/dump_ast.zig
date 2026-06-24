@@ -330,6 +330,42 @@ const Dumper = struct {
             try d.w("}");
             return;
         }
+        if (tree.fullFor(node)) |fr| {
+            try d.w("{\"kind\":\"for\",\"inputs\":[");
+            for (fr.ast.inputs, 0..) |inp, i| {
+                if (i != 0) try d.w(",");
+                if (tree.nodeTag(inp) == .for_range) {
+                    const r = tree.nodeData(inp).node_and_opt_node;
+                    try d.w("{\"range\":{\"start\":");
+                    try d.emitExpr(r[0]);
+                    try d.w(",\"end\":");
+                    if (r[1].unwrap()) |hi| {
+                        try d.emitExpr(hi);
+                    } else {
+                        try d.w("null");
+                    }
+                    try d.w("}}");
+                } else {
+                    try d.w("{\"iter\":");
+                    try d.emitExpr(inp);
+                    try d.w("}");
+                }
+            }
+            try d.w("],\"captures\":[");
+            var tok = fr.payload_token;
+            for (fr.ast.inputs, 0..) |_, i| {
+                if (i != 0) try d.w(",");
+                if (tree.tokenTag(tok) == .asterisk) tok += 1; // by-ref
+                try d.wJsonStr(tree.tokenSlice(tok));
+                tok += 1;
+                if (tree.tokenTag(tok) == .comma) tok += 1;
+            }
+            try d.w("],\"body\":");
+            try d.emitStmtOrBlock(fr.ast.then_expr);
+            try d.wLine(node);
+            try d.w("}");
+            return;
+        }
         switch (tree.nodeTag(node)) {
             .@"return" => {
                 try d.w("{\"kind\":\"return\",\"value\":");

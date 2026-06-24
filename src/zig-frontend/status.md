@@ -63,6 +63,8 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 - [x] Arrays `[N]T` + indexing (`index_exprt`) → free bounds checks; `.len`
       (regression: `array_bounds_fail`, `array_bounds_pass`, `array_len`)
 - [x] Array literals `[_]T{...}` / `[N]T{...}` (regression: `array_literal`)
+- [x] `for` loops over arrays (`for (a) |x|`) and ranges (`for (lo..hi) |i|`),
+      desugared to indexed while-loops (regression: `for_array`, `for_range`)
 - [ ] Slices `[]T` / `[*]T` (ptr+len), `.len`, bounded indexing
 - [x] Pointers `*T` / `*const T`, `&` (address-of), `.*` (deref read + write)
       → free pointer-safety (regression: `pointer_pass`, `pointer_write`)

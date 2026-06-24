@@ -30,6 +30,8 @@ private:
   void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
   void convert_block(const nlohmann::json &stmts, code_blockt &block);
   void convert_stmt(const nlohmann::json &stmt, code_blockt &block);
+  // Desugar `for (iterable) |x|` / `for (lo..hi) |i|` into an indexed while.
+  void convert_for(const nlohmann::json &stmt, code_blockt &block);
 
   // expected, when non-null, is the type the surrounding context wants (used to
   // give integer/bool literals the right width without a redundant cast).
