@@ -728,8 +728,14 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       exprt len = member_exprt(arr, "len", size_type());
       pending_asserts_.push_back(
         binary_relation_exprt(coerce(idx, size_type()), "<", len));
-      exprt ptr = member_exprt(arr, "ptr", st.get_component("ptr").type());
-      return index_exprt(ptr, idx);
+      // Lower s[i] to *(ptr + i): a bare index over a pointer (index2t) feeds a
+      // zero-width bitvector to the solver once the index is a merged/symbolic
+      // value, so use pointer arithmetic + dereference instead.
+      const typet ptr_t = st.get_component("ptr").type();
+      exprt ptr = member_exprt(arr, "ptr", ptr_t);
+      exprt addr(exprt::plus, ptr_t);
+      addr.copy_to_operands(ptr, idx);
+      return dereference_exprt(addr, ptr_t);
     }
     return index_exprt(arr, idx);
   }

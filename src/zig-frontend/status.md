@@ -100,8 +100,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [x] **Slices `[]T`** — fat-pointer `{ptr, len}` model, `.len`, bounded
       indexing with a hoisted `i < len` check (regression: `slice_len`,
       `slice_index_pass`, `slice_index_fail`). Slice parameters get a
-      fixed-capacity nondet backing with `assume(len <= cap)`; indexing reads
-      the backing and the Zig length bound is asserted separately.
+      fixed-capacity nondet backing with `assume(len <= cap)`; `s[i]` lowers to
+      `*(ptr + i)` (deref, not index-over-pointer, which crashed Z3 on
+      merged/symbolic indices — regression: `slice_mutidx`) and the Zig length
+      bound is asserted separately.
       *(A symbolic-length backing is the cleaner model but currently crashes
       symex — see P0 follow-ups.)*
 - [ ] Slicing `a[i..j]` / `a[i..]` (produce a sub-slice); `s.ptr` deref;
