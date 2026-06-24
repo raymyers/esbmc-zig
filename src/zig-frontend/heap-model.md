@@ -85,6 +85,41 @@ goto-convert's `remove_sideeffects`. No frontend hand-builds these; they lower
 `__builtin_alloca` or call the `malloc` model. Prefer **Route A** (call the
 linked model) over re-deriving the node by hand.
 
+## Phase 1 prototype results (two attempts)
+
+Both attempts replaced the slice-parameter backing with a symbolic-length
+dynamic object. Findings, in order:
+
+1. **Hand-built `side_effect_exprt("alloca", ptr)`** (only `cmt_size`/`cmt_type`):
+   **crashes goto-convert**. The alloc side-effect is meant to be *built by*
+   goto-convert's `do_mem` (`builtin_functions.cpp:300`), not by the frontend —
+   it needs `op0` (the size) too. Don't hand-build it.
+
+2. **Emit a call to `alloca`** (declare an extern `alloca` symbol with
+   `name == "alloca"`; goto-convert's `do_function_call_symbol` dispatches by
+   base_name to `do_alloca` → builds the side-effect correctly). This **builds
+   and lowers cleanly** — GOTO generation succeeds, and a slice that only reads
+   `.len` verifies. **But symex SEGFAULTS** the moment the slice is *indexed*:
+   the `*(ptr + i)` dereference (how `s[i]` is lowered, see `convert_expr`) into
+   the **symbolic-size dynamic object** crashes `symex_dereference`/`symex_mem`.
+   `--no-unwinding-assertions`, exit 139, no counterexample.
+
+   Note: no `add_cprover_library` is needed for `alloca` — goto-convert
+   intercepts it intrinsically (the prerequisite section above applies only to
+   real clib functions like `memcpy`, used in later phases).
+
+**The blocker is therefore in core symex, not the frontend.** A valid GOTO
+(alloca + pointer-arithmetic deref) should never segfault symex. Likely the
+slice deref lowering (`*(ptr+i)` via `dereference_exprt`) interacts badly with a
+symbolic-size dynamic object. Compounding constraint: the slice deref was
+*deliberately* lowered to `*(ptr+i)` because `index`-over-pointer crashed Z3 on
+merged/symbolic indices (see status.md slice note) — so both lowerings have
+issues over a dynamic object.
+
+Next step is a focused core investigation (gdb on the symex segfault; a minimal C
+reproducer of "deref pointer-arithmetic into a symbolic-size `alloca` object"),
+not another frontend tweak. Until then the fixed-capacity backing stays.
+
 ## Phasing
 
 **Phase 1 — symbolic-length slice backing (no new syntax; highest ROI).**
