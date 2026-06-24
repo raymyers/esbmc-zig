@@ -126,6 +126,10 @@ if(ENABLE_PYTHON_FRONTEND)
     set(REGRESSIONS_AI_GENERATED_CODE ai-generated-code)
 endif()
 
+if(ENABLE_ZIG_FRONTEND)
+    set(REGRESSIONS_ZIG zig)
+endif()
+
 if(ESBMC_CHERI_CLANG)
     set(REGRESSIONS_CHERI cheri-c
                           cheri-128
@@ -231,6 +235,7 @@ if(APPLE)
                     ${REGRESSIONS_QUIXBUGS}
                     ${REGRESSIONS_PYTHON_COVERAGE}
                     ${REGRESSIONS_AI_GENERATED_CODE}
+                    ${REGRESSIONS_ZIG}
                     ${REGRESSIONS_LD}
                     ${TEST_GENERATION}
                     ltl
@@ -300,6 +305,7 @@ else()
                     ${REGRESSIONS_QUIXBUGS}
                     ${REGRESSIONS_PYTHON_COVERAGE}
                     ${REGRESSIONS_AI_GENERATED_CODE}
+                    ${REGRESSIONS_ZIG}
                     ${REGRESSIONS_LD}
                     ${TEST_GENERATION}
                     ltl

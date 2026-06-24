@@ -139,6 +139,10 @@ if(ENABLE_PYTHON_FRONTEND)
     add_definitions(-DENABLE_PYTHON_FRONTEND)
 endif()
 
+if(ENABLE_ZIG_FRONTEND)
+    add_definitions(-DENABLE_ZIG_FRONTEND)
+endif()
+
 option(ENABLE_LD_FRONTEND "Enable SAFE-LD IEC 61131-3 Ladder Diagram front-end" OFF)
 if(ENABLE_LD_FRONTEND)
     add_definitions(-DENABLE_LD_FRONTEND)

@@ -125,6 +125,12 @@ const struct group_opt_templ all_cmd_options[] = {
       "Set maximum nesting depth for Python list comparison (default is 4)"},
    }},
 #endif
+#ifdef ENABLE_ZIG_FRONTEND
+  {"Zig frontend",
+   {{"zig",
+     boost::program_options::value<std::string>()->value_name("path"),
+     "Zig compiler binary to use (searched in $PATH; default: zig)"}}},
+#endif
 #ifdef ENABLE_LD_FRONTEND
   {"LD frontend",
    {{"ld-props",

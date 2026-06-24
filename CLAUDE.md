@@ -4,7 +4,7 @@ This file provides guidance to coding agents working with this repository. The s
 
 ## Project Overview
 
-ESBMC (Efficient SMT-based Context-Bounded Model Checker) is a software model checker that detects bugs or proves their absence in C, C++, CUDA, CHERI-C, Python, Solidity, Java, and Kotlin programs. It works by parsing source → building AST → converting to GOTO program → symbolic execution (SSA) → encoding as SMT formula → solving with SMT solvers.
+ESBMC (Efficient SMT-based Context-Bounded Model Checker) is a software model checker that detects bugs or proves their absence in C, C++, CUDA, CHERI-C, Python, Solidity, Java, Kotlin, and Zig programs. It works by parsing source → building AST → converting to GOTO program → symbolic execution (SSA) → encoding as SMT formula → solving with SMT solvers.
 
 ## Build Commands
 
@@ -30,6 +30,7 @@ ninja -C build install
 Additional optional CMake flags:
 - `-DENABLE_SOLIDITY_FRONTEND=On` — Solidity smart contract frontend
 - `-DENABLE_JIMPLE_FRONTEND=On` — Java/Kotlin frontend (requires JDK 11+)
+- `-DENABLE_ZIG_FRONTEND=On` — Zig frontend (Zig 0.15.2 / LLVM 20; toolchain provided by `flake.nix` — `nix develop`)
 - `-DENABLE_BITWUZLA=On` — Bitwuzla solver backend
 - `-DENABLE_BOOLECTOR=On` — Boolector solver backend
 - Quality: `-DENABLE_WERROR=On`, `-DENABLE_CLANG_TIDY=On`, `-DENABLE_COVERAGE=On`
@@ -166,6 +167,7 @@ Frontends (each parses a language into the shared GOTO representation):
 - `clang-c-frontend/` — C, CHERI-C, CUDA (via Clang)
 - `clang-cpp-frontend/` — C++ (via Clang)
 - `python-frontend/` — Python 3.10+ (AST→JSON→IRep2)
+- `zig-frontend/` — Zig 0.15.2 (shells out to `zig` to dump AST→JSON→IRep2; toolchain via `flake.nix`)
 - `jimple-frontend/` — Java/Kotlin (via Soot/Jimple)
 - `solidity-frontend/` — Solidity smart contracts
 
