@@ -59,8 +59,10 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 - [x] `func_pass`, `func_fail`, `control_flow`, `while_loop`, `break_continue`,
       `unary_ops`, `wrapping`, `casts` (+ M1 tests) — 10/10 passing
 
-## Milestone 3 — Aggregates & memory  ⬜
-- [ ] Arrays `[N]T` + indexing → free bounds checks (`index_exprt`)
+## Milestone 3 — Aggregates & memory  🟡
+- [x] Arrays `[N]T` + indexing (`index_exprt`) → free bounds checks; `.len`
+      (regression: `array_bounds_fail`, `array_bounds_pass`, `array_len`)
+- [ ] Array literals `[_]T{...}` / `.{...}`
 - [ ] Slices `[]T` / `[*]T` (ptr+len), `.len`, bounded indexing
 - [ ] Pointers `*T`, `&` (address-of), `.*` (deref) → free pointer-safety
 - [ ] Structs — decl, field access, init

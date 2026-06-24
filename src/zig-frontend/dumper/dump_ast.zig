@@ -126,6 +126,22 @@ const Dumper = struct {
             .greater_or_equal => try d.emitBinop(node, ">="),
             .bool_and => try d.emitBinop(node, "and"),
             .bool_or => try d.emitBinop(node, "or"),
+            .array_access => {
+                const lr = tree.nodeData(node).node_and_node;
+                try d.w("{\"kind\":\"index\",\"array\":");
+                try d.emitExpr(lr[0]);
+                try d.w(",\"index\":");
+                try d.emitExpr(lr[1]);
+                try d.w("}");
+            },
+            .field_access => {
+                const nt = tree.nodeData(node).node_and_token;
+                try d.w("{\"kind\":\"field\",\"object\":");
+                try d.emitExpr(nt[0]);
+                try d.w(",\"field\":");
+                try d.wJsonStr(tree.tokenSlice(nt[1]));
+                try d.w("}");
+            },
             .call, .call_comma, .call_one, .call_one_comma => {
                 var buf: [1]Node.Index = undefined;
                 const c = tree.fullCall(&buf, node).?;

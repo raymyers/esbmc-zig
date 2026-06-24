@@ -20,12 +20,44 @@ locationt zig_converter::loc(const json &n) const
   return l;
 }
 
+// Trim leading/trailing ASCII whitespace.
+static std::string trim(const std::string &s)
+{
+  size_t b = 0, e = s.size();
+  while (b < e && isspace(static_cast<unsigned char>(s[b])))
+    ++b;
+  while (e > b && isspace(static_cast<unsigned char>(s[e - 1])))
+    --e;
+  return s.substr(b, e - b);
+}
+
 typet zig_converter::zig_type(const std::string &name) const
 {
   if (name == "bool")
     return bool_type();
   if (name == "void")
     return empty_typet();
+  // Fixed-size array `[N]T`.
+  if (!name.empty() && name[0] == '[')
+  {
+    size_t close = name.find(']');
+    if (close != std::string::npos)
+    {
+      const std::string n = trim(name.substr(1, close - 1));
+      const std::string elem = trim(name.substr(close + 1));
+      bool digits = !n.empty();
+      for (char c : n)
+        if (!isdigit(static_cast<unsigned char>(c)))
+          digits = false;
+      if (digits)
+      {
+        unsigned size = std::stoul(n);
+        return array_typet(
+          zig_type(elem), from_integer(BigInt(size), size_type()));
+      }
+    }
+    throw std::runtime_error("unsupported Zig array type: " + name);
+  }
   // usize/isize are pointer-width (64-bit in this build).
   if (name == "usize")
     return unsignedbv_typet(config.ansi_c.pointer_width());
@@ -363,6 +395,23 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     if (it == scope.end())
       throw std::runtime_error("unknown Zig identifier: " + name);
     return symbol_expr(*it->second);
+  }
+
+  if (kind == "index")
+  {
+    // a[i] -> index_exprt; ESBMC's bounds check fires automatically.
+    exprt arr = convert_expr(e.at("array"));
+    exprt idx = convert_expr(e.at("index"));
+    return index_exprt(arr, idx);
+  }
+
+  if (kind == "field")
+  {
+    const std::string field = e.at("field").get<std::string>();
+    exprt obj = convert_expr(e.at("object"));
+    if (field == "len" && obj.type().is_array())
+      return to_array_type(obj.type()).size();
+    throw std::runtime_error("unsupported Zig field access: ." + field);
   }
 
   if (kind == "unop")
