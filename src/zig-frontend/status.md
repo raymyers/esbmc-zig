@@ -109,7 +109,12 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [x] Slicing `a[i..j]` / `a[i..]` of an array or slice → a sub-slice, with
       `i <= j <= len` asserted (regression: `slice_subslice`,
       `slice_subslice_oob`)
-- [ ] Symbolic-length backing (drop the fixed-cap `assume`); sentinel slices
+- [ ] Symbolic-length backing (drop the fixed-cap `assume`); sentinel slices.
+      **Design: [heap-model.md](heap-model.md)** — lower slice backing and Zig
+      allocators (`alloc`/`free`/`create`/`destroy`) onto ESBMC's shared core
+      heap model (`symex_malloc`/`code_free`), which gives symbolic length +
+      use-after-free / double-free / leak detection for free. Phase 1 (symbolic
+      slice backing) also fixes the VLA-backing symex crash noted above.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
