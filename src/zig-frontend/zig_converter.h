@@ -35,6 +35,10 @@ private:
   typet optional_type(const typet &elem) const;
   static bool is_optional(const typet &t);
 
+  // A Zig error union `E!T` is modelled as struct { bool is_err; T val; }.
+  typet error_union_type(const typet &elem) const;
+  static bool is_error_union(const typet &t);
+
   void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
   void convert_block(const nlohmann::json &stmts, code_blockt &block);
   // convert_stmt wraps convert_stmt_impl to hoist any slice-bounds assertions
@@ -75,8 +79,10 @@ private:
   // from a const context, hence mutable).
   mutable std::map<std::string, typet> slice_types_;
   mutable std::map<std::string, typet> optional_types_;
-  // Slice-bounds (`i < len`) checks queued during expression conversion and
-  // flushed before the enclosing statement.
+  mutable std::map<std::string, typet> error_union_types_;
+  // Slice-bounds (`i < len`) checks and `try` early-returns queued during
+  // expression conversion and flushed before the enclosing statement.
   std::vector<exprt> pending_asserts_;
+  std::vector<codet> pending_stmts_;
   unsigned tmp_counter = 0;
 };

@@ -122,8 +122,13 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       *(Expression-position `x = switch (..) {..}` and capture payloads not yet.)*
 
 ### P2 — safety-type tier (new property classes BMC earns over fuzzing)
-- [ ] **Error unions `E!T`, `try` / `catch`** — Bun's fallible-call idiom.
-      Free: unhandled-error. Cost: medium-high (Zig-specific lowering).
+- [x] **Error unions `E!T`, `try` / `catch`, `error.X`** — modelled as
+      `{ bool is_err; T val; }`; `try x` propagates the error via a hoisted
+      early-return (else `x.val`), `x catch d` is `x.is_err ? d : x.val`, and
+      `catch unreachable` asserts no error (can't-fail / unhandled-error)
+      (regression: `error_union_pass`, `error_catch_unreachable_fail`).
+      *(Error identity is not tracked — only error-ness; `catch |e|` payload
+      and error-set switching not yet.)*
 - [x] **Optionals `?T`, `.?`, `orelse`, `null`** — modelled as
       `{ bool has; T val; }`; `.?` asserts `has` (null-unwrap safety); a plain
       `T` wraps to a present optional (regression: `optional_pass`,

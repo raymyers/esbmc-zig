@@ -39,6 +39,12 @@ typet zig_converter::zig_type(const std::string &name) const
     return empty_typet();
   if (!name.empty() && name[0] == '?') // optional `?T`
     return optional_type(zig_type(trim(name.substr(1))));
+  // error union `E!T` / `!T` (the payload type is what follows the first `!`).
+  {
+    size_t bang = name.find('!');
+    if (bang != std::string::npos)
+      return error_union_type(zig_type(trim(name.substr(bang + 1))));
+  }
   {
     auto it = struct_types.find(name);
     if (it != struct_types.end())
@@ -161,11 +167,40 @@ typet zig_converter::optional_type(const typet &elem) const
   return st;
 }
 
+bool zig_converter::is_error_union(const typet &t)
+{
+  return t.is_struct() &&
+         to_struct_type(t).get("tag").as_string().rfind("zig_erru", 0) == 0;
+}
+
+typet zig_converter::error_union_type(const typet &elem) const
+{
+  const std::string key =
+    elem.id_string() + ":" + elem.get("width").as_string();
+  auto it = error_union_types_.find(key);
+  if (it != error_union_types_.end())
+    return it->second;
+
+  struct_typet st;
+  st.set("tag", "zig_erru_" + key);
+  struct_typet::componentt is_err("is_err", bool_type());
+  is_err.set_base_name("is_err");
+  is_err.set_pretty_name("is_err");
+  st.components().push_back(is_err);
+  struct_typet::componentt val("val", elem);
+  val.set_base_name("val");
+  val.set_pretty_name("val");
+  st.components().push_back(val);
+
+  error_union_types_[key] = st;
+  return st;
+}
+
 exprt zig_converter::coerce(const exprt &e, const typet &target) const
 {
   if (e.type() == target)
     return e;
-  // Wrap a plain value into a present optional: `?T` from a `T`.
+  // Wrap a plain value into a present optional / a success error-union.
   if (is_optional(target) && !is_optional(e.type()))
   {
     const typet vt = to_struct_type(target).get_component("val").type();
@@ -173,6 +208,14 @@ exprt zig_converter::coerce(const exprt &e, const typet &target) const
     some.operands().push_back(gen_boolean(true));
     some.operands().push_back(coerce(e, vt));
     return some;
+  }
+  if (is_error_union(target) && !is_error_union(e.type()))
+  {
+    const typet vt = to_struct_type(target).get_component("val").type();
+    struct_exprt ok(target);
+    ok.operands().push_back(gen_boolean(false));
+    ok.operands().push_back(coerce(e, vt));
+    return ok;
   }
   return typecast_exprt(e, target);
 }
@@ -306,11 +349,15 @@ void zig_converter::convert_block(const json &stmts, code_blockt &block)
 
 void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
 {
-  std::vector<exprt> saved;
-  saved.swap(pending_asserts_);
+  std::vector<exprt> saved_a;
+  std::vector<codet> saved_s;
+  saved_a.swap(pending_asserts_);
+  saved_s.swap(pending_stmts_);
   code_blockt tmp;
   convert_stmt_impl(stmt, tmp);
-  // Emit queued slice-bounds checks just before the statement they guard.
+  // Emit `try` early-returns, then slice-bounds checks, then the statement.
+  for (const codet &s : pending_stmts_)
+    block.copy_to_operands(s);
   for (const exprt &c : pending_asserts_)
   {
     code_assertt a(c);
@@ -319,7 +366,8 @@ void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
   }
   for (const auto &op : tmp.operands())
     block.copy_to_operands(op);
-  pending_asserts_.swap(saved);
+  pending_asserts_.swap(saved_a);
+  pending_stmts_.swap(saved_s);
 }
 
 void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
@@ -478,9 +526,22 @@ void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
   if (kind == "expr")
   {
     const json &e = stmt.at("value");
-    if (e.at("kind") == "call")
+    const std::string vk = e.at("kind").get<std::string>();
+    if (vk == "call")
     {
       convert_call_stmt(e, block);
+      return;
+    }
+    if (vk == "unreachable")
+    {
+      code_assertt a(gen_boolean(false));
+      a.location() = loc(stmt);
+      block.move_to_operands(a);
+      return;
+    }
+    if (vk == "try")
+    {
+      convert_expr(e); // side effects (error check) via pending_stmts
       return;
     }
     // Bare expression statement with no effect we model: drop it.
@@ -748,6 +809,86 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     none.operands().push_back(gen_boolean(false));
     none.operands().push_back(gen_zero(vt));
     return none;
+  }
+
+  if (kind == "error")
+  {
+    // `error.X` is the error case of the expected error union.
+    if (!expected || !is_error_union(*expected))
+      throw std::runtime_error("`error.*` requires a known error-union type");
+    const typet vt = to_struct_type(*expected).get_component("val").type();
+    struct_exprt err(*expected);
+    err.operands().push_back(gen_boolean(true));
+    err.operands().push_back(gen_zero(vt));
+    return err;
+  }
+
+  if (kind == "unreachable")
+  {
+    // As a value (e.g. `catch unreachable`): assert it is not reached.
+    pending_asserts_.push_back(gen_boolean(false));
+    return gen_zero(expected ? *expected : typet(int_type()));
+  }
+
+  if (kind == "try")
+  {
+    // try x: if x.is_err, propagate the error from the current function;
+    // otherwise the value x.val.
+    if (!is_error_union(cur_ret_type))
+      throw std::runtime_error("`try` outside an error-returning function");
+    exprt x = convert_expr(e.at("operand"));
+    if (!is_error_union(x.type()))
+      throw std::runtime_error("`try` on a non-error-union");
+    const struct_typet &st = to_struct_type(x.type());
+    const typet vt = st.get_component("val").type();
+
+    // temp = x (evaluate once)
+    symbolt s;
+    s.mode = "C";
+    s.id = "zig:@F@" + cur_fn + "@__try" + std::to_string(tmp_counter++);
+    s.name = s.id;
+    s.set_type(x.type());
+    s.lvalue = true;
+    s.file_local = true;
+    s.location = loc(e);
+    s.module = filename;
+    const symbolt *tsym = context.move_symbol_to_context(s);
+    exprt te = symbol_expr(*tsym);
+    pending_stmts_.push_back(code_declt(te));
+    pending_stmts_.push_back(code_assignt(te, x));
+
+    // if (temp.is_err) return <error of the current return type>;
+    struct_exprt propagate(cur_ret_type);
+    propagate.operands().push_back(gen_boolean(true));
+    propagate.operands().push_back(
+      gen_zero(to_struct_type(cur_ret_type).get_component("val").type()));
+    code_returnt ret;
+    ret.return_value() = propagate;
+    code_ifthenelset iff;
+    iff.cond() = member_exprt(te, "is_err", bool_type());
+    iff.then_case() = ret;
+    pending_stmts_.push_back(iff);
+
+    return member_exprt(te, "val", vt);
+  }
+
+  if (kind == "catch")
+  {
+    // x catch d: x.is_err ? d : x.val. (`catch unreachable` asserts no error.)
+    exprt x = convert_expr(e.at("lhs"));
+    if (!is_error_union(x.type()))
+      throw std::runtime_error("`catch` on a non-error-union");
+    const struct_typet &st = to_struct_type(x.type());
+    const typet vt = st.get_component("val").type();
+    exprt is_err = member_exprt(x, "is_err", bool_type());
+    exprt val = member_exprt(x, "val", vt);
+    if (e.at("rhs").at("kind") == "unreachable")
+    {
+      pending_asserts_.push_back(not_exprt(is_err));
+      return val;
+    }
+    exprt def = coerce(convert_expr(e.at("rhs"), &vt), vt);
+    return if_exprt(is_err, val, def);
   }
 
   if (kind == "unwrap")

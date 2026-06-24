@@ -157,6 +157,25 @@ const Dumper = struct {
                 try d.emitExpr(lr[1]);
                 try d.w("}");
             },
+            .@"try" => {
+                try d.w("{\"kind\":\"try\",\"operand\":");
+                try d.emitExpr(tree.nodeData(node).node);
+                try d.w("}");
+            },
+            .@"catch" => {
+                const lr = tree.nodeData(node).node_and_node;
+                try d.w("{\"kind\":\"catch\",\"lhs\":");
+                try d.emitExpr(lr[0]);
+                try d.w(",\"rhs\":");
+                try d.emitExpr(lr[1]);
+                try d.w("}");
+            },
+            .error_value => {
+                try d.w("{\"kind\":\"error\",\"name\":");
+                try d.wJsonStr(tree.tokenSlice(tree.nodeMainToken(node) + 2));
+                try d.w("}");
+            },
+            .unreachable_literal => try d.w("{\"kind\":\"unreachable\"}"),
             .array_access => {
                 const lr = tree.nodeData(node).node_and_node;
                 try d.w("{\"kind\":\"index\",\"array\":");
