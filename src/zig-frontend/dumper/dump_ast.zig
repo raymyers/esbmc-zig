@@ -152,6 +152,30 @@ const Dumper = struct {
                 try d.wJsonStr(tree.tokenSlice(nt[1]));
                 try d.w("}");
             },
+            .array_init,
+            .array_init_comma,
+            .array_init_one,
+            .array_init_one_comma,
+            .array_init_dot,
+            .array_init_dot_comma,
+            .array_init_dot_two,
+            .array_init_dot_two_comma,
+            => {
+                var abuf: [2]Node.Index = undefined;
+                const ai = tree.fullArrayInit(&abuf, node).?;
+                try d.w("{\"kind\":\"array_lit\",\"type\":");
+                if (ai.ast.type_expr.unwrap()) |te| {
+                    try d.wJsonStr(d.src(te));
+                } else {
+                    try d.w("null");
+                }
+                try d.w(",\"elements\":[");
+                for (ai.ast.elements, 0..) |el, i| {
+                    if (i != 0) try d.w(",");
+                    try d.emitExpr(el);
+                }
+                try d.w("]}");
+            },
             .struct_init,
             .struct_init_comma,
             .struct_init_one,

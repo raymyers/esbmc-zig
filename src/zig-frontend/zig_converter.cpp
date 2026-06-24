@@ -458,6 +458,31 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     throw std::runtime_error("unsupported Zig field access: ." + field);
   }
 
+  if (kind == "array_lit")
+  {
+    // Type string is `[_]T` / `[N]T`; the element type follows the ']'.
+    const json &jt = e.at("type");
+    const json &elems = e.at("elements");
+    typet elem;
+    if (jt.is_null())
+      elem = (expected && expected->is_array())
+               ? to_array_type(*expected).subtype()
+               : typet(int_type());
+    else
+    {
+      const std::string tystr = jt.get<std::string>();
+      size_t close = tystr.find(']');
+      elem = (close != std::string::npos)
+               ? zig_type(trim(tystr.substr(close + 1)))
+               : typet(int_type());
+    }
+    array_typet at(elem, from_integer(BigInt(elems.size()), size_type()));
+    exprt arr("constant", at);
+    for (const json &el : elems)
+      arr.copy_to_operands(coerce(convert_expr(el, &elem), elem));
+    return arr;
+  }
+
   if (kind == "struct_lit")
   {
     if (e.at("type").is_null())
