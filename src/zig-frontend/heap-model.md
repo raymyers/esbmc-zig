@@ -123,20 +123,27 @@ This is the *same* pattern (deref pointer-arithmetic into a symbolic-size
 handles it; the Zig emission differs in a way that segfaults.
 
 The same `*(ptr+i)` deref lowering works over the *fixed-capacity* backing
-(`&backing[0]`, a static array) — only the alloca'd target crashes. The C repro
-also differs from the Zig case in one structural way: in Zig the pointer is a
-**member of a by-value slice struct**, `alloca`'d in `__ESBMC_main` and
-dereferenced **across the call** into the entry function. Prime suspects:
-- `alloca` ties the object to `__ESBMC_main`'s scope; passing the pointer (inside
-  the slice struct) into the callee and dereferencing there mis-resolves.
-- the by-value struct copy of the `{ptr,len}` slice carrying a dynamic-object
-  pointer.
+(`&backing[0]`, a static array) — only the alloca'd target crashes.
 
-Next step (frontend, not core): reproduce with the pointer passed across a call
-in C to confirm the scope/by-value hypothesis, then either allocate inside the
-entry function, or pass the slice by-reference, or use `malloc` (heap, not
-scope-tied — at the cost of the null/leak handling in the table above). Until
-then the fixed-capacity backing stays (suite green).
+**Hypotheses ruled out** by a second C reproducer that mirrors the Zig structure
+exactly — a `struct { char *ptr; unsigned long len; }` whose `ptr` is
+`__builtin_alloca`'d, passed **by value across a call**, and dereferenced in the
+callee: it **verifies SUCCESSFUL**. So the crash is NOT caused by alloca scope
+across the call, nor the by-value slice-struct copy.
+
+What remains is a **converter-specific construction difference** in how `s[i]` is
+lowered for slices: `dereference_exprt( plus(member(s,ptr), idx) )` built by hand
+in `convert_expr`. Over a static array this offset computation is fine; over a
+symbolic-size dynamic object it segfaults symex, whereas the C frontend's
+`*(p+i)` over the same object does not. The C frontend builds pointer arithmetic
+via its adjust pass (index scaling / typing) that the hand-built `plus` likely
+omits. Compounding constraint: the deref was *deliberately* `*(ptr+i)` because
+`index`-over-pointer crashed Z3 on merged/symbolic indices (status.md slice note).
+
+Next step (frontend): dump the Zig GOTO (`--goto-functions-only`) for an indexed
+slice and diff the deref node against the C frontend's, or gdb the segfault —
+then build the slice deref the way the C adjust pass does. Until then the
+fixed-capacity backing stays (suite green).
 
 ## Phasing
 
