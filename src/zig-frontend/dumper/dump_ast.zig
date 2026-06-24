@@ -110,6 +110,16 @@ const Dumper = struct {
             },
             .negation => try d.emitUnop(node, "-"),
             .bool_not => try d.emitUnop(node, "!"),
+            .address_of => {
+                try d.w("{\"kind\":\"addr_of\",\"operand\":");
+                try d.emitExpr(tree.nodeData(node).node);
+                try d.w("}");
+            },
+            .deref => {
+                try d.w("{\"kind\":\"deref\",\"operand\":");
+                try d.emitExpr(tree.nodeData(node).node);
+                try d.w("}");
+            },
             .add => try d.emitBinop(node, "+"),
             .sub => try d.emitBinop(node, "-"),
             .mul => try d.emitBinop(node, "*"),

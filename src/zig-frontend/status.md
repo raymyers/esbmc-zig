@@ -64,7 +64,8 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
       (regression: `array_bounds_fail`, `array_bounds_pass`, `array_len`)
 - [ ] Array literals `[_]T{...}` / `.{...}`
 - [ ] Slices `[]T` / `[*]T` (ptr+len), `.len`, bounded indexing
-- [ ] Pointers `*T`, `&` (address-of), `.*` (deref) → free pointer-safety
+- [x] Pointers `*T` / `*const T`, `&` (address-of), `.*` (deref read + write)
+      → free pointer-safety (regression: `pointer_pass`, `pointer_write`)
 - [ ] Structs — decl, field access, init
 - [ ] `for` loops over arrays / ranges
 

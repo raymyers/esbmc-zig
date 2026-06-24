@@ -37,6 +37,14 @@ typet zig_converter::zig_type(const std::string &name) const
     return bool_type();
   if (name == "void")
     return empty_typet();
+  // Single-item pointer `*T` / `*const T`.
+  if (!name.empty() && name[0] == '*')
+  {
+    std::string rest = trim(name.substr(1));
+    if (rest.rfind("const ", 0) == 0)
+      rest = trim(rest.substr(6));
+    return pointer_typet(zig_type(rest));
+  }
   // Fixed-size array `[N]T`.
   if (!name.empty() && name[0] == '[')
   {
@@ -412,6 +420,18 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     if (field == "len" && obj.type().is_array())
       return to_array_type(obj.type()).size();
     throw std::runtime_error("unsupported Zig field access: ." + field);
+  }
+
+  if (kind == "addr_of")
+    return address_of_exprt(convert_expr(e.at("operand")));
+
+  if (kind == "deref")
+  {
+    // p.* -> dereference; ESBMC's pointer-safety check fires automatically.
+    // dereference_exprt's result type is the *pointer* type's subtype, so pass
+    // the pointer type (not the element type) as the second argument.
+    exprt p = convert_expr(e.at("operand"));
+    return dereference_exprt(p, p.type());
   }
 
   if (kind == "unop")
