@@ -180,10 +180,13 @@ hot codec loops are SIMD-vectorized and `comptime`-parameterized. Prioritized
        comptime flags folded by the extractor (`env` map); `std`/`bun` *runtime*
        helpers (mem.eql, strings.indexOf) still TODO.
 
-Tooling-side (in `verify/extract-fn.zig`): **whole-call-graph extraction** is
-done — a referenced top-level fn is pulled in transitively and emitted as a
-sibling, so composed pure leaves (`dirname` → `lastIndexOfSeparatorPosix`,
-`startsWithDiskDiscriminator` → `isDriveLetter`) verify.
+Tooling-side (in `verify/extract-fn.zig`): **whole-call-graph extraction** +
+**comptime monomorphization** are done — a referenced top-level fn is pulled in
+transitively, and a generic helper (`fn fooT(comptime T: type, …)`) called with a
+concrete type is specialized (comptime param dropped, `T` substituted, type arg
+dropped at call sites). Composed generic leaves now verify end-to-end:
+`startsWithDiskDiscriminator` → `isDriveLetter` → `isDriveLetterT` is
+**VERIFICATION SUCCESSFUL** (corpus now 4).
 
 ## Cross-cutting / refinements
 - [x] Free safety checks via IR (bounds / overflow / div-by-zero / null)
