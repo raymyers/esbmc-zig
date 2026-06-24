@@ -118,8 +118,11 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [x] **`switch` + ranges + exhaustiveness** — statement-position switch
       lowered to an if-else chain (values, `a, b`, `a...b` ranges, `else`); a
       missing `else` becomes `assert(false)` so a non-exhaustive switch is
-      reported (regression: `switch_pass`, `switch_exhaustive_fail`).
-      *(Expression-position `x = switch (..) {..}` and capture payloads not yet.)*
+      reported. Works in statement *and* expression position (`x = switch (..)
+      {..}` / `return switch (..) {..}`, lowered to a result temp; unblocks the
+      `nonASCIISequenceLength` byte-class shape) (regression: `switch_pass`,
+      `switch_exhaustive_fail`, `switch_expr_pass`, `switch_expr_seqlen`).
+      *(Capture payloads `=> |x|` not yet.)*
 
 ### P2 — safety-type tier (new property classes BMC earns over fuzzing)
 - [x] **Error unions `E!T`, `try` / `catch`, `error.X`** — modelled as

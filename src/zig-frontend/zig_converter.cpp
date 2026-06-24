@@ -772,6 +772,98 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
   block.move_to_operands(chain);
 }
 
+exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected)
+{
+  const locationt l = loc(stmt);
+  const json &cases = stmt.at("cases");
+
+  // The value of an expression prong `=> expr` is the single expression
+  // statement of its emitted body.
+  auto prong_value = [](const json &c) -> const json & {
+    return c.at("body").at(0).at("value");
+  };
+
+  // Scrutinee temp.
+  exprt cond = convert_expr(stmt.at("cond"));
+  const typet swt = cond.type();
+  auto mk = [&](const std::string &base, const typet &t) {
+    symbolt s;
+    s.mode = "C";
+    s.id = "zig:@F@" + cur_fn + "@" + base + std::to_string(tmp_counter++);
+    s.name = s.id;
+    s.set_type(t);
+    s.lvalue = true;
+    s.file_local = true;
+    s.location = l;
+    s.module = filename;
+    return context.move_symbol_to_context(s);
+  };
+  exprt swe = symbol_expr(*mk("__swc", swt));
+  pending_stmts_.push_back(code_declt(swe));
+  pending_stmts_.push_back(code_assignt(swe, cond));
+
+  // Result type: the declared/return type if known, else the first prong's.
+  typet rt = expected ? *expected : convert_expr(prong_value(cases.at(0))).type();
+  exprt re = symbol_expr(*mk("__swr", rt));
+  pending_stmts_.push_back(code_declt(re));
+
+  auto match = [&](const json &values) {
+    exprt result;
+    result.make_nil();
+    for (const json &item : values)
+    {
+      exprt m;
+      if (item.contains("range"))
+        m = and_exprt(
+          binary_relation_exprt(
+            swe, ">=", coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
+          binary_relation_exprt(
+            swe, "<=", coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
+      else
+        m = equality_exprt(swe, coerce(convert_expr(item.at("value"), &swt), swt));
+      result = result.is_nil() ? m : exprt(or_exprt(result, m));
+    }
+    return result;
+  };
+
+  std::vector<const json *> prongs;
+  const json *else_case = nullptr;
+  for (const json &c : cases)
+  {
+    if (c.at("values").empty())
+      else_case = &c;
+    else
+      prongs.push_back(&c);
+  }
+
+  codet chain;
+  {
+    code_blockt def;
+    if (else_case)
+      def.copy_to_operands(code_assignt(re, coerce(convert_expr(prong_value(*else_case), &rt), rt)));
+    else
+    {
+      code_assertt a(gen_boolean(false));
+      a.location() = l;
+      def.move_to_operands(a);
+    }
+    chain = def;
+  }
+  for (auto it = prongs.rbegin(); it != prongs.rend(); ++it)
+  {
+    code_blockt body;
+    body.copy_to_operands(code_assignt(re, coerce(convert_expr(prong_value(**it), &rt), rt)));
+    code_ifthenelset ite;
+    ite.cond() = match((*it)->at("values"));
+    ite.then_case() = body;
+    ite.else_case() = chain;
+    ite.location() = l;
+    chain = ite;
+  }
+  pending_stmts_.push_back(chain);
+  return re;
+}
+
 void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
 {
   const std::string callee = call.at("callee").get<std::string>();
@@ -821,6 +913,9 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
   if (kind == "bool")
     return gen_boolean(e.at("value").get<bool>());
+
+  if (kind == "switch")
+    return convert_switch_expr(e, expected);
 
   if (kind == "enum_lit")
   {

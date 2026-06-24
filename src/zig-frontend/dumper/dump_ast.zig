@@ -192,6 +192,7 @@ const Dumper = struct {
                 try d.wJsonStr(tree.tokenSlice(tree.nodeMainToken(node)));
                 try d.w("}");
             },
+            .@"switch", .switch_comma => try d.emitSwitch(node, tree.fullSwitch(node).?),
             .array_access => {
                 const lr = tree.nodeData(node).node_and_node;
                 try d.w("{\"kind\":\"index\",\"array\":");
@@ -354,6 +355,43 @@ const Dumper = struct {
         }
     }
 
+    // A switch is an expression in Zig; emitted the same in statement and value
+    // position. Each case has either a `value` (expression prong, possibly a
+    // single-statement block) or block body; the converter reads the value from
+    // its single expression statement for expression-position switch.
+    fn emitSwitch(d: *Dumper, node: Node.Index, sw: Ast.full.Switch) Error!void {
+        const tree = d.tree;
+        try d.w("{\"kind\":\"switch\",\"cond\":");
+        try d.emitExpr(sw.ast.condition);
+        try d.w(",\"cases\":[");
+        for (sw.ast.cases, 0..) |case_node, ci| {
+            if (ci != 0) try d.w(",");
+            const sc = tree.fullSwitchCase(case_node).?;
+            try d.w("{\"values\":[");
+            for (sc.ast.values, 0..) |val, vi| {
+                if (vi != 0) try d.w(",");
+                if (tree.nodeTag(val) == .switch_range) {
+                    const r = tree.nodeData(val).node_and_node;
+                    try d.w("{\"range\":{\"low\":");
+                    try d.emitExpr(r[0]);
+                    try d.w(",\"high\":");
+                    try d.emitExpr(r[1]);
+                    try d.w("}}");
+                } else {
+                    try d.w("{\"value\":");
+                    try d.emitExpr(val);
+                    try d.w("}");
+                }
+            }
+            try d.w("],\"body\":");
+            try d.emitStmtOrBlock(sc.ast.target_expr);
+            try d.w("}");
+        }
+        try d.w("]");
+        try d.wLine(node);
+        try d.w("}");
+    }
+
     fn emitStmt(d: *Dumper, node: Node.Index) Error!void {
         const tree = d.tree;
         // const/var declaration
@@ -401,35 +439,7 @@ const Dumper = struct {
             return;
         }
         if (tree.fullSwitch(node)) |sw| {
-            try d.w("{\"kind\":\"switch\",\"cond\":");
-            try d.emitExpr(sw.ast.condition);
-            try d.w(",\"cases\":[");
-            for (sw.ast.cases, 0..) |case_node, ci| {
-                if (ci != 0) try d.w(",");
-                const sc = tree.fullSwitchCase(case_node).?;
-                try d.w("{\"values\":[");
-                for (sc.ast.values, 0..) |val, vi| {
-                    if (vi != 0) try d.w(",");
-                    if (tree.nodeTag(val) == .switch_range) {
-                        const r = tree.nodeData(val).node_and_node;
-                        try d.w("{\"range\":{\"low\":");
-                        try d.emitExpr(r[0]);
-                        try d.w(",\"high\":");
-                        try d.emitExpr(r[1]);
-                        try d.w("}}");
-                    } else {
-                        try d.w("{\"value\":");
-                        try d.emitExpr(val);
-                        try d.w("}");
-                    }
-                }
-                try d.w("],\"body\":");
-                try d.emitStmtOrBlock(sc.ast.target_expr);
-                try d.w("}");
-            }
-            try d.w("]");
-            try d.wLine(node);
-            try d.w("}");
+            try d.emitSwitch(node, sw);
             return;
         }
         if (tree.fullFor(node)) |fr| {

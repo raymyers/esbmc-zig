@@ -53,6 +53,9 @@ private:
   // Desugar `switch (x) { ... }` into an if-else chain; a missing `else` prong
   // becomes `assert(false)` (non-exhaustive / unhandled-case detection).
   void convert_switch(const nlohmann::json &stmt, code_blockt &block);
+  // Expression-position `switch`: lower to a result temp assigned per prong,
+  // hoisted (via pending_stmts) before the enclosing statement.
+  exprt convert_switch_expr(const nlohmann::json &stmt, const typet *expected);
 
   // expected, when non-null, is the type the surrounding context wants (used to
   // give integer/bool literals the right width without a redundant cast).
