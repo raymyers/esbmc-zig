@@ -111,8 +111,11 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
       logical on unsigned, arithmetic on signed (regression: `bitwise_ops`,
       `bitwise_nondet`).
-- [ ] **`switch` + ranges + exhaustiveness** — byte-class / sequence-length
-      dispatch, tag machines. Free: unhandled-case / non-exhaustive. Cost: medium.
+- [x] **`switch` + ranges + exhaustiveness** — statement-position switch
+      lowered to an if-else chain (values, `a, b`, `a...b` ranges, `else`); a
+      missing `else` becomes `assert(false)` so a non-exhaustive switch is
+      reported (regression: `switch_pass`, `switch_exhaustive_fail`).
+      *(Expression-position `x = switch (..) {..}` and capture payloads not yet.)*
 
 ### P2 — safety-type tier (new property classes BMC earns over fuzzing)
 - [ ] **Error unions `E!T`, `try` / `catch`** — Bun's fallible-call idiom.

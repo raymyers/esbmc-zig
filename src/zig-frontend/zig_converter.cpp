@@ -405,6 +405,12 @@ void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
     return;
   }
 
+  if (kind == "switch")
+  {
+    convert_switch(stmt, block);
+    return;
+  }
+
   if (kind == "break")
   {
     code_breakt b;
@@ -553,6 +559,94 @@ void zig_converter::convert_for(const json &stmt, code_blockt &block)
     scope.erase(cap);
 
   block.move_to_operands(loop);
+}
+
+void zig_converter::convert_switch(const json &stmt, code_blockt &block)
+{
+  const locationt l = loc(stmt);
+
+  // Evaluate the scrutinee once into a temporary.
+  exprt cond = convert_expr(stmt.at("cond"));
+  symbolt sw;
+  sw.mode = "C";
+  sw.id = "zig:@F@" + cur_fn + "@__sw" + std::to_string(tmp_counter++);
+  sw.name = sw.id;
+  sw.set_type(cond.type());
+  sw.lvalue = true;
+  sw.file_local = true;
+  sw.location = l;
+  sw.module = filename;
+  const symbolt *sw_sym = context.move_symbol_to_context(sw);
+  exprt swe = symbol_expr(*sw_sym);
+  {
+    code_declt d(swe);
+    d.location() = l;
+    block.move_to_operands(d);
+    code_assignt a(swe, cond);
+    a.location() = l;
+    block.move_to_operands(a);
+  }
+
+  // `__sw` matches one prong's value list.
+  auto match = [&](const json &values) {
+    exprt result;
+    result.make_nil();
+    for (const json &item : values)
+    {
+      exprt m;
+      if (item.contains("range"))
+        m = and_exprt(
+          binary_relation_exprt(
+            swe, ">=", coerce(convert_expr(item.at("range").at("low")), swe.type())),
+          binary_relation_exprt(
+            swe, "<=", coerce(convert_expr(item.at("range").at("high")), swe.type())));
+      else
+        m = equality_exprt(
+          swe, coerce(convert_expr(item.at("value")), swe.type()));
+      result = result.is_nil() ? m : exprt(or_exprt(result, m));
+    }
+    return result;
+  };
+
+  // Default branch: the `else` prong, or assert(false) if the switch has none.
+  std::vector<const json *> cases;
+  const json *else_case = nullptr;
+  for (const json &c : stmt.at("cases"))
+  {
+    if (c.at("values").empty())
+      else_case = &c;
+    else
+      cases.push_back(&c);
+  }
+
+  codet chain;
+  {
+    code_blockt def;
+    if (else_case)
+      convert_block(else_case->at("body"), def);
+    else
+    {
+      code_assertt a(gen_boolean(false));
+      a.location() = l;
+      def.move_to_operands(a);
+    }
+    chain = def;
+  }
+
+  // Fold the value prongs from last to first into a nested if-else.
+  for (auto it = cases.rbegin(); it != cases.rend(); ++it)
+  {
+    code_blockt body;
+    convert_block((*it)->at("body"), body);
+    code_ifthenelset ite;
+    ite.cond() = match((*it)->at("values"));
+    ite.then_case() = body;
+    ite.else_case() = chain;
+    ite.location() = l;
+    chain = ite;
+  }
+
+  block.move_to_operands(chain);
 }
 
 void zig_converter::convert_call_stmt(const json &call, code_blockt &block)

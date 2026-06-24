@@ -336,6 +336,38 @@ const Dumper = struct {
             try d.w("}");
             return;
         }
+        if (tree.fullSwitch(node)) |sw| {
+            try d.w("{\"kind\":\"switch\",\"cond\":");
+            try d.emitExpr(sw.ast.condition);
+            try d.w(",\"cases\":[");
+            for (sw.ast.cases, 0..) |case_node, ci| {
+                if (ci != 0) try d.w(",");
+                const sc = tree.fullSwitchCase(case_node).?;
+                try d.w("{\"values\":[");
+                for (sc.ast.values, 0..) |val, vi| {
+                    if (vi != 0) try d.w(",");
+                    if (tree.nodeTag(val) == .switch_range) {
+                        const r = tree.nodeData(val).node_and_node;
+                        try d.w("{\"range\":{\"low\":");
+                        try d.emitExpr(r[0]);
+                        try d.w(",\"high\":");
+                        try d.emitExpr(r[1]);
+                        try d.w("}}");
+                    } else {
+                        try d.w("{\"value\":");
+                        try d.emitExpr(val);
+                        try d.w("}");
+                    }
+                }
+                try d.w("],\"body\":");
+                try d.emitStmtOrBlock(sc.ast.target_expr);
+                try d.w("}");
+            }
+            try d.w("]");
+            try d.wLine(node);
+            try d.w("}");
+            return;
+        }
         if (tree.fullFor(node)) |fr| {
             try d.w("{\"kind\":\"for\",\"inputs\":[");
             for (fr.ast.inputs, 0..) |inp, i| {

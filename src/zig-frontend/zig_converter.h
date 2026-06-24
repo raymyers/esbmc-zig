@@ -39,6 +39,9 @@ private:
   void convert_stmt_impl(const nlohmann::json &stmt, code_blockt &block);
   // Desugar `for (iterable) |x|` / `for (lo..hi) |i|` into an indexed while.
   void convert_for(const nlohmann::json &stmt, code_blockt &block);
+  // Desugar `switch (x) { ... }` into an if-else chain; a missing `else` prong
+  // becomes `assert(false)` (non-exhaustive / unhandled-case detection).
+  void convert_switch(const nlohmann::json &stmt, code_blockt &block);
 
   // expected, when non-null, is the type the surrounding context wants (used to
   // give integer/bool literals the right width without a redundant cast).
