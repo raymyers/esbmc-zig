@@ -37,6 +37,12 @@ typet zig_converter::zig_type(const std::string &name) const
     return bool_type();
   if (name == "void")
     return empty_typet();
+  // A `comptime T: type` parameter: generic functions need monomorphization,
+  // which the nondet harness cannot do (it would have to pick a concrete type).
+  if (name == "type")
+    throw std::runtime_error(
+      "comptime `type` parameter not supported: generic functions require "
+      "monomorphization — verify a concrete instantiation instead");
   if (!name.empty() && name[0] == '?') // optional `?T`
     return optional_type(zig_type(trim(name.substr(1))));
   // error union `E!T` / `!T` (the payload type is what follows the first `!`).

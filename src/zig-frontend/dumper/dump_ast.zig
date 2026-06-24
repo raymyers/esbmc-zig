@@ -187,6 +187,12 @@ const Dumper = struct {
                 try d.w("}");
             },
             .unreachable_literal => try d.w("{\"kind\":\"unreachable\"}"),
+            .@"comptime" => {
+                // `comptime expr` in value position: evaluate the inner
+                // expression. Compile-time folding is an over-approximation we
+                // leave to symex (nondet over all instantiations is sound).
+                try d.emitExpr(tree.nodeData(node).node);
+            },
             .enum_literal => {
                 try d.w("{\"kind\":\"enum_lit\",\"name\":");
                 try d.wJsonStr(tree.tokenSlice(tree.nodeMainToken(node)));

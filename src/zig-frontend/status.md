@@ -144,9 +144,21 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       the active tag (wrong-variant access). *(The remaining P2 property.)*
 
 ### P3 — integration (extract → point at `src/` in CI)
-- [ ] **comptime params + imports / multi-file** — verify in situ. Cost: high.
-- [ ] **`@import("bun")` operational models** — stub `strings.indexOf`,
-      allocators, … like ESBMC's libc models. Extends reach past pure leaves.
+- [x] **comptime value params** — a `comptime` value parameter is verified over
+      *all* instantiations at once (the harness makes it nondeterministic),
+      stronger than Zig's per-call specialization; `comptime expr` in value
+      position folds to its inner expression. A `comptime T: type` (generic)
+      parameter is rejected with a clear diagnostic — monomorphization is out of
+      scope (regression: `comptime_pass`, `comptime_fail`,
+      `comptime_typeparam_reject`).
+- [x] **`@import("bun")` Environment models** — comptime platform flags
+      (`bun.Environment.isWindows`, …) are folded to a concrete bool by the
+      extractor's `env` map (default posix; `env:NAME=true|false` overrides), so
+      platform-gated leaves verify on the chosen target. *(Tooling-side, in
+      `verify/extract-fn.zig`.)*
+- [ ] **`std` / `bun` runtime operational models** — stub `strings.indexOf`,
+      `mem.eql`, allocators, … like ESBMC's libc models. Extends reach past pure
+      leaves that call cross-module helpers.
 
 ## Bun coverage — empirical blockers (wider-corpus test)
 
@@ -162,12 +174,16 @@ hot codec loops are SIMD-vectorized and `comptime`-parameterized. Prioritized
          core unlock (vectorized scan loops); `@ctz` / `@clz` (no ESBMC
          primitive — needs modeling) for find-first-match tails.
 2. [x] **Char literals** `'0'`, `'A'` — done (`char_literal`).
-3. [ ] **`comptime` params** — many leaves are comptime-parameterized.
-4. [ ] **`@import("bun")` / `std` operational models** (P3) — for helper-calling
-       leaves; like ESBMC's libc models.
+3. [x] **`comptime` value params** — done (`comptime_pass` / `_fail` /
+       `_typeparam_reject`); generic `type` params are rejected, not modelled.
+4. [~] **`@import("bun")` / `std` operational models** (P3) — Environment
+       comptime flags folded by the extractor (`env` map); `std`/`bun` *runtime*
+       helpers (mem.eql, strings.indexOf) still TODO.
 
-(Whole-call-graph extraction and extractor robustness are tooling-side, not
-frontend.)
+Tooling-side (in `verify/extract-fn.zig`): **whole-call-graph extraction** is
+done — a referenced top-level fn is pulled in transitively and emitted as a
+sibling, so composed pure leaves (`dirname` → `lastIndexOfSeparatorPosix`,
+`startsWithDiskDiscriminator` → `isDriveLetter`) verify.
 
 ## Cross-cutting / refinements
 - [x] Free safety checks via IR (bounds / overflow / div-by-zero / null)
