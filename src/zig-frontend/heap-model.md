@@ -66,6 +66,25 @@ allocation may fail is a knob: default **may fail** (covers the `error.OutOfMemo
 path that real Zig code handles); `--force-malloc-success` collapses it to always
 success.
 
+## Prerequisite (discovered while prototyping Phase 1)
+
+**The Zig pipeline does not link the c2goto C library.** `add_cprover_library`
+is called in every other frontend (`clang_c_language.cpp`,
+`clang_cpp_language.cpp`, `python_language.cpp:235`, jimple, solidity) but **not**
+in `zig_language.cpp` — which is why the frontend hand-rolls nondet/backing and
+why `malloc` / `free` / `__ESBMC_alloca` are not callable today.
+
+So **step 0** is: in `zig_language.cpp` (after conversion, in `final()`), call
+`add_cprover_library(context, this)` exactly like Python. It only links model
+functions that are actually referenced, so it is safe to add ahead of use.
+
+A failed shortcut to avoid: hand-building a `side_effect_exprt("alloca", ptr)`
+with only `cmt_size`/`cmt_type` set **crashes goto-convert** — the alloc
+side-effect also needs `op0` (the migrate path reads it) and must satisfy
+goto-convert's `remove_sideeffects`. No frontend hand-builds these; they lower
+`__builtin_alloca` or call the `malloc` model. Prefer **Route A** (call the
+linked model) over re-deriving the node by hand.
+
 ## Phasing
 
 **Phase 1 — symbolic-length slice backing (no new syntax; highest ROI).**
