@@ -102,7 +102,13 @@ set(ESBMC_CHERI_LLVM_NAME ${DEFAULT_CHERI_LLVM_NAME} CACHE STRING "Name of the e
 #############################
 # ESBMC_CLANG_HEADERS_BUNDLED: 'detect', On, Off
 set(ESBMC_CLANG_HEADERS_BUNDLED "detect" CACHE STRING "Bundle the Clang resource-dir headers (default: detect)")
-set(OVERRIDE_CLANG_HEADER_DIR "")
+# Cache variable so a `-DOVERRIDE_CLANG_HEADER_DIR=<path>` on the command line is
+# honoured (SetupLocalLLVM.cmake tells users to pass exactly that). A plain
+# `set()` here would shadow the cached value with an empty string, silently
+# defeating the override — which external/split LLVM installs (e.g. Nix, where
+# the Clang resource headers live in a separate output) rely on.
+set(OVERRIDE_CLANG_HEADER_DIR "" CACHE STRING
+    "Override path to Clang's resource-dir headers (for external/split LLVM installs)")
 set(Clang_DIR "${LLVM_DIR}" CACHE STRING "Clang Directory (if not set, this will be set to the LLVM_DIR")
 
 set(ESBMC_CHERI "" CACHE STRING "override CHERI-support enabled through detection of Clang")

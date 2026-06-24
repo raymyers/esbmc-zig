@@ -108,6 +108,15 @@ find_package(Boost REQUIRED
   OPTIONAL_COMPONENTS system filesystem)
 include(SetupLocalLLVM)
 
+# LLVM's own headers (e.g. llvm/ADT/APFloat.h, the generated OMP.inc) must be on
+# the include path for every target that pulls in Clang headers. A monolithic
+# LLVM install co-locates LLVM and Clang headers under one prefix, so
+# CLANG_INCLUDE_DIRS alone happens to cover both; a split install (e.g. Nix,
+# where llvm-dev and clang-dev are separate outputs) does not, and the Clang
+# headers then fail to resolve their LLVM includes. Add LLVM_INCLUDE_DIRS
+# globally so both layouts build.
+include_directories(SYSTEM ${LLVM_INCLUDE_DIRS})
+
 include(ExternalDependencies)
 
 include(SetupMimalloc)

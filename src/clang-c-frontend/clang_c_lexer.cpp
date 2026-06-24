@@ -54,7 +54,14 @@ struct clang_c_lexert::LexerContext
     lo.GNUMode = 1;
     clang::TargetOptions target_opts;
     target_opts.Triple = llvm::sys::getDefaultTargetTriple();
+    // CreateTargetInfo switched from taking a shared_ptr<TargetOptions> to
+    // taking TargetOptions by const reference in Clang 21.
+#if LLVM_VERSION_MAJOR >= 21
     target_info.reset(clang::TargetInfo::CreateTargetInfo(diags, target_opts));
+#else
+    target_info.reset(clang::TargetInfo::CreateTargetInfo(
+      diags, std::make_shared<clang::TargetOptions>(target_opts)));
+#endif
   }
 };
 
