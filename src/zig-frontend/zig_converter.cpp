@@ -37,6 +37,11 @@ typet zig_converter::zig_type(const std::string &name) const
     return bool_type();
   if (name == "void")
     return empty_typet();
+  {
+    auto it = struct_types.find(name);
+    if (it != struct_types.end())
+      return it->second;
+  }
   // Single-item pointer `*T` / `*const T`.
   if (!name.empty() && name[0] == '*')
   {
@@ -105,6 +110,30 @@ exprt zig_converter::to_bool(const exprt &e) const
 void zig_converter::convert()
 {
   filename = ast.value("filename", std::string("zig"));
+
+  // Named struct types must exist before functions reference them.
+  if (ast.contains("types"))
+  {
+    for (const json &ty : ast.at("types"))
+    {
+      const std::string name = ty.at("name").get<std::string>();
+      struct_typet st;
+      st.set("tag", name);
+      for (const json &f : ty.at("fields"))
+      {
+        const std::string fname = f.at("name").get<std::string>();
+        typet ft = f.at("type").is_null()
+                     ? int_type()
+                     : zig_type(f.at("type").get<std::string>());
+        struct_typet::componentt comp(fname, ft);
+        comp.set_base_name(fname);
+        comp.set_pretty_name(fname);
+        st.components().push_back(comp);
+      }
+      struct_types[name] = st;
+    }
+  }
+
   const json &fns = ast.at("functions");
 
   // Pass 1: register every function signature so calls can resolve forward
@@ -419,7 +448,41 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     exprt obj = convert_expr(e.at("object"));
     if (field == "len" && obj.type().is_array())
       return to_array_type(obj.type()).size();
+    if (obj.type().is_struct())
+    {
+      const struct_typet &st = to_struct_type(obj.type());
+      if (!st.has_component(field))
+        throw std::runtime_error("struct has no field: ." + field);
+      return member_exprt(obj, field, st.get_component(field).type());
+    }
     throw std::runtime_error("unsupported Zig field access: ." + field);
+  }
+
+  if (kind == "struct_lit")
+  {
+    if (e.at("type").is_null())
+      throw std::runtime_error("anonymous struct literal not yet supported");
+    const std::string tyname = e.at("type").get<std::string>();
+    auto it = struct_types.find(tyname);
+    if (it == struct_types.end())
+      throw std::runtime_error("unknown struct type: " + tyname);
+    const struct_typet &st = to_struct_type(it->second);
+
+    std::map<std::string, const json *> fvals;
+    for (const json &f : e.at("fields"))
+      fvals[f.at("name").get<std::string>()] = &f.at("value");
+
+    struct_exprt result(it->second);
+    for (const auto &comp : st.components())
+    {
+      auto fv = fvals.find(comp.get_name().as_string());
+      if (fv == fvals.end())
+        throw std::runtime_error(
+          "missing field in struct literal: ." + comp.get_name().as_string());
+      result.operands().push_back(
+        coerce(convert_expr(*fv->second, &comp.type()), comp.type()));
+    }
+    return result;
   }
 
   if (kind == "addr_of")

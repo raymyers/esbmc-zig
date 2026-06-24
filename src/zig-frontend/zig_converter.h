@@ -54,5 +54,6 @@ private:
   typet cur_ret_type;
   std::map<std::string, const symbolt *> scope;     // var name -> symbol
   std::map<std::string, const symbolt *> functions; // fn name -> symbol
+  std::map<std::string, typet> struct_types;        // struct name -> struct_typet
   unsigned tmp_counter = 0;
 };

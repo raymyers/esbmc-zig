@@ -66,7 +66,8 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 - [ ] Slices `[]T` / `[*]T` (ptr+len), `.len`, bounded indexing
 - [x] Pointers `*T` / `*const T`, `&` (address-of), `.*` (deref read + write)
       → free pointer-safety (regression: `pointer_pass`, `pointer_write`)
-- [ ] Structs — decl, field access, init
+- [x] Structs — named type decl, struct literal `Name{ .f = v }`, field
+      read + write (regression: `struct_pass`, `struct_write`)
 - [ ] `for` loops over arrays / ranges
 
 ## Milestone 4 — Zig safety types  ⬜

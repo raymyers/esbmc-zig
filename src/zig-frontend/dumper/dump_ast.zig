@@ -152,6 +152,37 @@ const Dumper = struct {
                 try d.wJsonStr(tree.tokenSlice(nt[1]));
                 try d.w("}");
             },
+            .struct_init,
+            .struct_init_comma,
+            .struct_init_one,
+            .struct_init_one_comma,
+            .struct_init_dot,
+            .struct_init_dot_comma,
+            .struct_init_dot_two,
+            .struct_init_dot_two_comma,
+            => {
+                var sbuf: [2]Node.Index = undefined;
+                const si = tree.fullStructInit(&sbuf, node).?;
+                try d.w("{\"kind\":\"struct_lit\",\"type\":");
+                if (si.ast.type_expr.unwrap()) |te| {
+                    try d.wJsonStr(d.src(te));
+                } else {
+                    try d.w("null");
+                }
+                try d.w(",\"fields\":[");
+                for (si.ast.fields, 0..) |f, i| {
+                    if (i != 0) try d.w(",");
+                    // `.name = value`: the field-name identifier sits two tokens
+                    // before the value expression (`.` `name` `=`).
+                    const name_tok = tree.firstToken(f) - 2;
+                    try d.w("{\"name\":");
+                    try d.wJsonStr(tree.tokenSlice(name_tok));
+                    try d.w(",\"value\":");
+                    try d.emitExpr(f);
+                    try d.w("}");
+                }
+                try d.w("]}");
+            },
             .call, .call_comma, .call_one, .call_one_comma => {
                 var buf: [1]Node.Index = undefined;
                 const c = tree.fullCall(&buf, node).?;
@@ -323,6 +354,29 @@ const Dumper = struct {
 
     // ---- functions ---------------------------------------------------------
 
+    // `const Name = struct { f: T, ... };` -> a named struct type definition.
+    fn emitStructType(d: *Dumper, name: []const u8, cd: Ast.full.ContainerDecl) !void {
+        try d.w("{\"name\":");
+        try d.wJsonStr(name);
+        try d.w(",\"fields\":[");
+        var first = true;
+        for (cd.ast.members) |m| {
+            const cf = d.tree.fullContainerField(m) orelse continue;
+            if (!first) try d.w(",");
+            first = false;
+            try d.w("{\"name\":");
+            try d.wJsonStr(d.tree.tokenSlice(cf.ast.main_token));
+            try d.w(",\"type\":");
+            if (cf.ast.type_expr.unwrap()) |te| {
+                try d.wJsonStr(d.src(te));
+            } else {
+                try d.w("null");
+            }
+            try d.w("}");
+        }
+        try d.w("]}");
+    }
+
     fn emitFn(d: *Dumper, fn_decl: Node.Index) !void {
         const tree = d.tree;
         const proto_and_body = tree.nodeData(fn_decl).node_and_node;
@@ -373,7 +427,23 @@ fn dump(gpa: std.mem.Allocator, tree: Ast, filename: []const u8, out: *std.Array
     var d = Dumper{ .tree = tree, .gpa = gpa, .out = out };
     try d.w("{\"filename\":");
     try d.wJsonStr(filename);
-    try d.w(",\"functions\":[");
+
+    // Named struct types: `const Name = struct { ... };` at the top level.
+    try d.w(",\"types\":[");
+    var first_ty = true;
+    for (tree.rootDecls()) |decl| {
+        const vd = tree.fullVarDecl(decl) orelse continue;
+        const init = vd.ast.init_node.unwrap() orelse continue;
+        var cbuf: [2]Node.Index = undefined;
+        const cd = tree.fullContainerDecl(&cbuf, init) orelse continue;
+        // Only plain structs for now (skip enum/union/opaque/tagged).
+        if (!std.mem.eql(u8, tree.tokenSlice(cd.ast.main_token), "struct")) continue;
+        if (!first_ty) try d.w(",");
+        first_ty = false;
+        try d.emitStructType(tree.tokenSlice(vd.ast.mut_token + 1), cd);
+    }
+
+    try d.w("],\"functions\":[");
     var first = true;
     for (tree.rootDecls()) |decl| {
         if (tree.nodeTag(decl) == .fn_decl) {
