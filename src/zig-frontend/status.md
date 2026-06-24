@@ -65,33 +65,69 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 - [x] Array literals `[_]T{...}` / `[N]T{...}` (regression: `array_literal`)
 - [x] `for` loops over arrays (`for (a) |x|`) and ranges (`for (lo..hi) |i|`),
       desugared to indexed while-loops (regression: `for_array`, `for_range`)
-- [ ] Slices `[]T` / `[*]T` (ptr+len), `.len`, bounded indexing
 - [x] Pointers `*T` / `*const T`, `&` (address-of), `.*` (deref read + write)
       → free pointer-safety (regression: `pointer_pass`, `pointer_write`)
 - [x] Structs — named type decl, struct literal `Name{ .f = v }`, field
       read + write (regression: `struct_pass`, `struct_write`)
-- [ ] `for` loops over arrays / ranges
+- [x] Array index widened to a full-width index type — fixes the length
+      `& 0xFF` truncation that made `[256]` byte-indexed lookup tables report
+      every access out of bounds (regression: `array_lookup256`,
+      `array_lookup_oob`)
+- [ ] Slices `[]T` / `[*]T` — promoted to **P0** below (the gateway)
 
-## Milestone 4 — Zig safety types  ⬜
-- [ ] Optionals `?T`, `.?` unwrap → null-safety assert, `if (o) |x|`, `orelse`
-- [ ] Error unions `E!T`, `try` / `catch`, error sets
-- [ ] `switch` + exhaustiveness
-- [ ] Enums
+---
 
-## Milestone 5 — Floats & stdlib basics  ⬜
-- [ ] `f16` / `f32` / `f64` (IEEE ops → free `--nan-check`)
-- [ ] Minimal `std` (`debug.assert`, `testing.expect*`, `math` basics)
-- [ ] Builtins `@min` / `@max` / `@abs`
-- [ ] Limited `comptime` constant eval (array sizes, const exprs)
+## Target: the Bun leaf cluster
 
-## Cross-cutting / refinements  ⬜
-- [x] Free safety checks via IR (bounds / overflow / div-by-zero / null) — available through ESBMC flags
+The concrete target is [Bun](https://github.com/oven-sh/bun). BMC's reachable
+surface there is the **self-contained leaf cluster**: codecs (hex / base64 /
+UTF-8↔UTF-16 / WTF-8 / percent), parsers/lexers (URL, path, MIME), and index/bit
+math (allocators, ring buffers, bitsets). These have silent, bounded-checkable
+bugs (OOB, overflow, off-by-one) and no runtime entanglement — the compiler's
+own safety checks are the spec.
+
+**Out of scope by design:** anything touching `JSValue`, the GC, or the event
+loop — that needs a closed JSC runtime model (a research project, not a frontend
+feature). The honest target is every pure codec / parser / index-math leaf in
+`src/string`, `src/url.zig`, the allocators, and the transcoders.
+
+The roadmap below is sequenced by that target and replaces the earlier generic
+"safety types / floats" milestones.
+
+### P0 — the gateway
+- [x] **Array-length `≥256` truncation fix** (above) — restores soundness of
+      every `[256]+` lookup table, the core of every decoder.
+- [ ] **Slices `[]T` / `[*]T`** — ptr+len model, `.len`, bounded indexing,
+      slicing `a[i..j]`. ~All real leaf signatures take slices; nothing real
+      verifies without it. Free: OOB on every slice access, length-relation
+      bugs. Cost: high (symbolic-length memory model) — but it is *the* unlock.
+
+### P1 — turn slices into verifiable transcoders (codec content)
+- [ ] **Bitwise + shifts** `& | ^ << >> ~` — the body of every codec/hash;
+      direct bitvector ops. Free: shift-overflow / mask-width bugs. Cost: low.
+- [ ] **`switch` + ranges + exhaustiveness** — byte-class / sequence-length
+      dispatch, tag machines. Free: unhandled-case / non-exhaustive. Cost: medium.
+
+### P2 — safety-type tier (new property classes BMC earns over fuzzing)
+- [ ] **Error unions `E!T`, `try` / `catch`** — Bun's fallible-call idiom.
+      Free: unhandled-error. Cost: medium-high (Zig-specific lowering).
+- [ ] **Optionals `?T`, `.?`, `orelse`** — free: null-unwrap safety.
+- [ ] **Tagged unions / enums** — `bun.String` tags, MIME categories, ownership
+      unions. Free: wrong-variant access. Cost: medium.
+
+### P3 — integration (extract → point at `src/` in CI)
+- [ ] **comptime params + imports / multi-file** — verify in situ. Cost: high.
+- [ ] **`@import("bun")` operational models** — stub `strings.indexOf`,
+      allocators, … like ESBMC's libc models. Extends reach past pure leaves.
+
+## Cross-cutting / refinements
+- [x] Free safety checks via IR (bounds / overflow / div-by-zero / null)
 - [ ] **Faithful overflow semantics** — checked `+ - *` (Zig panics) vs wrapping
-      `+% -% *%`. Today both wrap; checked overflow only via global `--overflow-check`.
+      `+% -% *%`. Today both wrap; checked overflow only via `--overflow-check`.
 - [ ] `unreachable` / `@panic` → `assert(false)`
-- [ ] `std.debug.assert` path beyond the bare-`assert` shorthand
+- [ ] Floats `f16` / `f32` / `f64` (IEEE → free `--nan-check`) — low priority for
+      the byte-oriented Bun target
 - [ ] Split converter into `converter/{types,expr,stmt,func}.cpp` as it grows
-- [ ] Verify `--function f` routing does not conflict with ESBMC's own entry handling
 - [ ] Document the Zig-default safety → ESBMC checker-flag mapping
 
 ---

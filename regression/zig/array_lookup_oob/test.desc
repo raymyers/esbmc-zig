@@ -1,0 +1,4 @@
+CORE
+main.zig
+--function lookup --no-unwinding-assertions
+^VERIFICATION FAILED$

@@ -554,8 +554,13 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
   if (kind == "index")
   {
     // a[i] -> index_exprt; ESBMC's bounds check fires automatically.
+    // Widen the index to a full-width index type first: the bounds check
+    // (idx < len) is evaluated in the index's type, so a narrow index such as
+    // `u8` would truncate the array length to its width (e.g. a [256] table
+    // indexed by a byte would see length 256 & 0xFF == 0 and report every
+    // access out of bounds).
     exprt arr = convert_expr(e.at("array"));
-    exprt idx = convert_expr(e.at("index"));
+    exprt idx = coerce(convert_expr(e.at("index")), index_type());
     return index_exprt(arr, idx);
   }
 
