@@ -740,6 +740,54 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     return index_exprt(arr, idx);
   }
 
+  if (kind == "slice_expr")
+  {
+    // a[i..j] -> a new slice { ptr to element i, len = j - i }, with the Zig
+    // slice bounds `i <= j <= source.len` asserted.
+    exprt src = convert_expr(e.at("sliced"));
+    exprt start = coerce(convert_expr(e.at("start")), size_type());
+
+    typet elem;
+    typet ptr_t;
+    exprt base_ptr;
+    exprt src_len;
+    if (is_slice(src.type()))
+    {
+      const struct_typet &st = to_struct_type(src.type());
+      ptr_t = st.get_component("ptr").type();
+      elem = ptr_t.subtype();
+      exprt sptr = member_exprt(src, "ptr", ptr_t);
+      base_ptr = exprt(exprt::plus, ptr_t);
+      base_ptr.copy_to_operands(sptr, coerce(start, index_type()));
+      src_len = member_exprt(src, "len", size_type());
+    }
+    else if (src.type().is_array())
+    {
+      elem = to_array_type(src.type()).subtype();
+      ptr_t = pointer_typet(elem);
+      base_ptr =
+        address_of_exprt(index_exprt(src, coerce(start, index_type())));
+      src_len = to_array_type(src.type()).size();
+    }
+    else
+      throw std::runtime_error("cannot slice this type");
+
+    exprt end = e.at("end").is_null()
+                  ? src_len
+                  : coerce(convert_expr(e.at("end")), size_type());
+    pending_asserts_.push_back(binary_relation_exprt(start, "<=", end));
+    pending_asserts_.push_back(
+      binary_relation_exprt(end, "<=", coerce(src_len, size_type())));
+
+    exprt new_len(exprt::minus, size_type());
+    new_len.copy_to_operands(end, start);
+
+    struct_exprt result(slice_type(elem));
+    result.operands().push_back(base_ptr);
+    result.operands().push_back(new_len);
+    return result;
+  }
+
   if (kind == "field")
   {
     const std::string field = e.at("field").get<std::string>();

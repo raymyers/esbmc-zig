@@ -150,6 +150,20 @@ const Dumper = struct {
                 try d.emitExpr(lr[1]);
                 try d.w("}");
             },
+            .slice, .slice_open, .slice_sentinel => {
+                const sl = tree.fullSlice(node).?;
+                try d.w("{\"kind\":\"slice_expr\",\"sliced\":");
+                try d.emitExpr(sl.ast.sliced);
+                try d.w(",\"start\":");
+                try d.emitExpr(sl.ast.start);
+                try d.w(",\"end\":");
+                if (sl.ast.end.unwrap()) |en| {
+                    try d.emitExpr(en);
+                } else {
+                    try d.w("null");
+                }
+                try d.w("}");
+            },
             .field_access => {
                 const nt = tree.nodeData(node).node_and_token;
                 try d.w("{\"kind\":\"field\",\"object\":");

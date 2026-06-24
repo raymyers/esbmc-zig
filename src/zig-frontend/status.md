@@ -106,8 +106,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       bound is asserted separately.
       *(A symbolic-length backing is the cleaner model but currently crashes
       symex — see P0 follow-ups.)*
-- [ ] Slicing `a[i..j]` / `a[i..]` (produce a sub-slice); `s.ptr` deref;
-      symbolic-length backing (drop the fixed-cap `assume`)
+- [x] Slicing `a[i..j]` / `a[i..]` of an array or slice → a sub-slice, with
+      `i <= j <= len` asserted (regression: `slice_subslice`,
+      `slice_subslice_oob`)
+- [ ] Symbolic-length backing (drop the fixed-cap `assume`); sentinel slices
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
