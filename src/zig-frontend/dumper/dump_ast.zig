@@ -92,6 +92,17 @@ const Dumper = struct {
                 try d.wInt(v);
                 try d.w("}");
             },
+            .char_literal => {
+                const slice = tree.tokenSlice(tree.nodeMainToken(node));
+                switch (std.zig.string_literal.parseCharLiteral(slice)) {
+                    .success => |cp| {
+                        try d.w("{\"kind\":\"int\",\"value\":");
+                        try d.wInt(@intCast(cp));
+                        try d.w("}");
+                    },
+                    .failure => try d.w("{\"kind\":\"unsupported\",\"what\":\"char\"}"),
+                }
+            },
             .identifier => {
                 const name = tree.tokenSlice(tree.nodeMainToken(node));
                 if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) {
