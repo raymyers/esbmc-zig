@@ -108,17 +108,35 @@ dynamic object. Findings, in order:
    intercepts it intrinsically (the prerequisite section above applies only to
    real clib functions like `memcpy`, used in later phases).
 
-**The blocker is therefore in core symex, not the frontend.** A valid GOTO
-(alloca + pointer-arithmetic deref) should never segfault symex. Likely the
-slice deref lowering (`*(ptr+i)` via `dereference_exprt`) interacts badly with a
-symbolic-size dynamic object. Compounding constraint: the slice deref was
-*deliberately* lowered to `*(ptr+i)` because `index`-over-pointer crashed Z3 on
-merged/symbolic indices (see status.md slice note) — so both lowerings have
-issues over a dynamic object.
+**The blocker is frontend-specific, NOT a core bug** — confirmed by a minimal C
+reproducer:
 
-Next step is a focused core investigation (gdb on the symex segfault; a minimal C
-reproducer of "deref pointer-arithmetic into a symbolic-size `alloca` object"),
-not another frontend tweak. Until then the fixed-capacity backing stays.
+```c
+void run(unsigned long n, unsigned long i) {
+  if (n > 0) { char *p = (char *)__builtin_alloca(n);
+               if (i < n) { char x = *(p + i); (void)x; } }
+}
+```
+
+This is the *same* pattern (deref pointer-arithmetic into a symbolic-size
+`alloca` object) and ESBMC reports **VERIFICATION SUCCESSFUL**. So core symex
+handles it; the Zig emission differs in a way that segfaults.
+
+The same `*(ptr+i)` deref lowering works over the *fixed-capacity* backing
+(`&backing[0]`, a static array) — only the alloca'd target crashes. The C repro
+also differs from the Zig case in one structural way: in Zig the pointer is a
+**member of a by-value slice struct**, `alloca`'d in `__ESBMC_main` and
+dereferenced **across the call** into the entry function. Prime suspects:
+- `alloca` ties the object to `__ESBMC_main`'s scope; passing the pointer (inside
+  the slice struct) into the callee and dereferencing there mis-resolves.
+- the by-value struct copy of the `{ptr,len}` slice carrying a dynamic-object
+  pointer.
+
+Next step (frontend, not core): reproduce with the pointer passed across a call
+in C to confirm the scope/by-value hypothesis, then either allocate inside the
+entry function, or pass the slice by-reference, or use `malloc` (heap, not
+scope-tied — at the cost of the null/leak handling in the table above). Until
+then the fixed-capacity backing stays (suite green).
 
 ## Phasing
 
