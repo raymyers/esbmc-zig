@@ -1,0 +1,412 @@
+diff --git a/src/zig-frontend/dumper/dump_ast.zig b/src/zig-frontend/dumper/dump_ast.zig
+index e8c4021be5..e18a687597 100644
+--- a/src/zig-frontend/dumper/dump_ast.zig
++++ b/src/zig-frontend/dumper/dump_ast.zig
+@@ -187,6 +187,12 @@ const Dumper = struct {
+                 try d.w("}");
+             },
+             .unreachable_literal => try d.w("{\"kind\":\"unreachable\"}"),
++            .@"comptime" => {
++                // `comptime expr` in value position: evaluate the inner
++                // expression. Compile-time folding is an over-approximation we
++                // leave to symex (nondet over all instantiations is sound).
++                try d.emitExpr(tree.nodeData(node).node);
++            },
+             .enum_literal => {
+                 try d.w("{\"kind\":\"enum_lit\",\"name\":");
+                 try d.wJsonStr(tree.tokenSlice(tree.nodeMainToken(node)));
+diff --git a/src/zig-frontend/zig_converter.cpp b/src/zig-frontend/zig_converter.cpp
+index fb40e1a6ab..4aded58fa6 100644
+--- a/src/zig-frontend/zig_converter.cpp
++++ b/src/zig-frontend/zig_converter.cpp
+@@ -20,6 +20,15 @@ locationt zig_converter::loc(const json &n) const
+   return l;
+ }
+ 
++// Build a 2-operand expression of the given id and type.
++static exprt
++bitop(const irep_idt &id, const typet &t, const exprt &a, const exprt &b)
++{
++  exprt r(id, t);
++  r.copy_to_operands(a, b);
++  return r;
++}
++
+ // Trim leading/trailing ASCII whitespace.
+ static std::string trim(const std::string &s)
+ {
+@@ -37,6 +46,25 @@ typet zig_converter::zig_type(const std::string &name) const
+     return bool_type();
+   if (name == "void")
+     return empty_typet();
++  // A `comptime T: type` parameter: generic functions need monomorphization,
++  // which the harness cannot do (it would have to pick a concrete type).
++  if (name == "type")
++    throw std::runtime_error(
++      "comptime `type` parameter not supported: generic functions require "
++      "monomorphization — verify a concrete instantiation instead");
++  // SIMD vector `@Vector(N, T)` -> modelled as the array `[N]T`.
++  if (name.rfind("@Vector", 0) == 0)
++  {
++    size_t lp = name.find('(');
++    size_t comma = name.find(',', lp);
++    size_t rp = name.rfind(')');
++    if (lp == std::string::npos || comma == std::string::npos ||
++        rp == std::string::npos)
++      throw std::runtime_error("malformed @Vector type: " + name);
++    unsigned n = std::stoul(trim(name.substr(lp + 1, comma - lp - 1)));
++    typet elem = zig_type(trim(name.substr(comma + 1, rp - comma - 1)));
++    return array_typet(elem, from_integer(BigInt(n), size_type()));
++  }
+   if (!name.empty() && name[0] == '?') // optional `?T`
+     return optional_type(zig_type(trim(name.substr(1))));
+   // error union `E!T` / `!T` (the payload type is what follows the first `!`).
+@@ -237,6 +265,137 @@ exprt zig_converter::to_bool(const exprt &e) const
+   return binary_relation_exprt(e, "notequal", from_integer(BigInt(0), e.type()));
+ }
+ 
++// --- SIMD: Zig `@Vector(N, T)` is modelled as an ESBMC array `[N]T` ----------
++
++unsigned zig_converter::vector_len(const typet &t)
++{
++  BigInt n;
++  to_integer(to_array_type(t).size(), n);
++  return static_cast<unsigned>(n.to_uint64());
++}
++
++exprt zig_converter::vector_lane(const exprt &v, unsigned i) const
++{
++  return index_exprt(v, from_integer(BigInt(i), index_type()));
++}
++
++exprt zig_converter::materialize(const exprt &e, const locationt &l)
++{
++  symbolt s;
++  s.mode = "C";
++  s.id = "zig:@F@" + cur_fn + "@__v" + std::to_string(tmp_counter++);
++  s.name = s.id;
++  s.set_type(e.type());
++  s.lvalue = true;
++  s.file_local = true;
++  s.location = l;
++  s.module = filename;
++  const symbolt *sym = context.move_symbol_to_context(s);
++  exprt se = symbol_expr(*sym);
++  pending_stmts_.push_back(code_declt(se));
++  pending_stmts_.push_back(code_assignt(se, e));
++  return se;
++}
++
++typet zig_converter::type_from_node(const json &n) const
++{
++  const std::string kind = n.at("kind").get<std::string>();
++  if (kind == "ident")
++    return zig_type(n.at("name").get<std::string>());
++  // `@Vector(N, T)` written inline (e.g. as the first @as argument).
++  if (kind == "builtin" && n.at("name") == "@Vector")
++  {
++    const json &a = n.at("args");
++    unsigned len = a.at(0).at("value").get<unsigned>();
++    return array_typet(
++      type_from_node(a.at(1)), from_integer(BigInt(len), size_type()));
++  }
++  throw std::runtime_error("expected a type expression");
++}
++
++exprt zig_converter::convert_vector_binop(
++  const std::string &op,
++  exprt lhs,
++  const json &rhs_j)
++{
++  const typet velem = to_array_type(lhs.type()).subtype();
++  const unsigned n = vector_len(lhs.type());
++  exprt rhs = coerce(convert_expr(rhs_j, &lhs.type()), lhs.type());
++
++  // Read each lane from a plain symbol so `index` folds cleanly.
++  lhs = materialize(lhs, locationt());
++  rhs = materialize(rhs, locationt());
++
++  static const std::map<std::string, irep_idt> arith = {
++    {"+", exprt::plus},
++    {"-", exprt::minus},
++    {"*", exprt::mult},
++    {"/", exprt::div},
++    {"%", "mod"},
++    {"+%", exprt::plus},
++    {"-%", exprt::minus},
++    {"*%", exprt::mult}};
++  static const std::map<std::string, irep_idt> rel = {
++    {"==", exprt::equality},
++    {"!=", "notequal"},
++    {"<", "<"},
++    {"<=", "<="},
++    {">", ">"},
++    {">=", ">="}};
++
++  // Comparisons produce a `@Vector(N, bool)`; everything else keeps the element
++  // type. Build the result lane by lane (Zig vector ops are element-wise).
++  const bool is_rel = rel.count(op) != 0;
++  const typet relem = is_rel ? bool_type() : velem;
++  array_typet at(relem, from_integer(BigInt(n), size_type()));
++  exprt result("constant", at);
++  for (unsigned i = 0; i < n; ++i)
++  {
++    exprt l = vector_lane(lhs, i);
++    exprt r = vector_lane(rhs, i);
++    exprt lane;
++    if (auto a = arith.find(op); a != arith.end())
++    {
++      lane = exprt(a->second, velem);
++      lane.copy_to_operands(l, r);
++    }
++    else if (is_rel)
++      lane = binary_relation_exprt(l, rel.at(op), r);
++    else if (op == "&" || op == "|" || op == "^")
++    {
++      irep_idt id = op == "&" ? exprt::i_bitand
++                    : op == "|" ? exprt::i_bitor
++                                : exprt::i_bitxor;
++      lane = exprt(id, velem);
++      lane.copy_to_operands(l, r);
++    }
++    else if (op == "<<" || op == ">>")
++    {
++      irep_idt id = op == "<<" ? irep_idt("shl")
++                    : velem.is_unsignedbv() ? irep_idt("lshr")
++                                            : irep_idt("ashr");
++      lane = exprt(id, velem);
++      lane.copy_to_operands(l, r);
++    }
++    else
++      throw std::runtime_error("unsupported @Vector binary op: " + op);
++    result.copy_to_operands(lane);
++  }
++  return result;
++}
++
++exprt zig_converter::vector_cast(exprt v, const typet &target)
++{
++  const typet telem = to_array_type(target).subtype();
++  const unsigned n = vector_len(target);
++  v = materialize(v, locationt());
++  array_typet at(telem, from_integer(BigInt(n), size_type()));
++  exprt result("constant", at);
++  for (unsigned i = 0; i < n; ++i)
++    result.copy_to_operands(coerce(vector_lane(v, i), telem));
++  return result;
++}
++
+ void zig_converter::convert()
+ {
+   filename = ast.value("filename", std::string("zig"));
+@@ -1254,6 +1413,12 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
+     }
+ 
+     exprt lhs = convert_expr(e.at("lhs"), expected);
++
++    // Element-wise op on a `@Vector` (array-typed operand). Regular arrays are
++    // never operands of these ops in valid Zig, so an array operand means SIMD.
++    if (lhs.type().id() == typet::t_array)
++      return convert_vector_binop(op, lhs, e.at("rhs"));
++
+     // Give the rhs the lhs type so integer literals match width.
+     typet common = lhs.type();
+     exprt rhs = coerce(convert_expr(e.at("rhs"), &common), common);
+@@ -1330,16 +1495,76 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
+   {
+     const std::string name = e.at("name").get<std::string>();
+     const json &args = e.at("args");
+-    // @as(T, x): cast x to the named type T.
+-    if (name == "@as" && args.size() == 2 && args[0].at("kind") == "ident")
++    // @as(T, x): cast x to the named type T (T may be a `@Vector(N, E)`).
++    if (name == "@as" && args.size() == 2)
+     {
+-      typet t = zig_type(args[0].at("name").get<std::string>());
+-      return coerce(convert_expr(args[1], &t), t);
++      typet t = type_from_node(args[0]);
++      exprt v = convert_expr(args[1], &t);
++      if (t.id() == typet::t_array && v.type().id() == typet::t_array &&
++          v.type() != t)
++        return vector_cast(v, t);
++      return coerce(v, t);
+     }
+-    // @intCast(x)/@truncate(x): cast to the expected type.
++    // @intCast(x)/@truncate(x): cast to the expected type (per-lane on vectors).
+     if ((name == "@intCast" || name == "@truncate") && args.size() == 1 &&
+         expected != nullptr)
+-      return coerce(convert_expr(args[0]), *expected);
++    {
++      exprt v = convert_expr(args[0]);
++      if (expected->id() == typet::t_array && v.type().id() == typet::t_array)
++        return vector_cast(v, *expected);
++      return coerce(v, *expected);
++    }
++    // @splat(x): broadcast x to every lane of the expected @Vector.
++    if (name == "@splat" && args.size() == 1)
++    {
++      if (!expected || expected->id() != typet::t_array)
++        throw std::runtime_error("@splat requires a known @Vector result type");
++      const typet elem = to_array_type(*expected).subtype();
++      const unsigned n = vector_len(*expected);
++      exprt x = coerce(convert_expr(args[0], &elem), elem);
++      array_typet at(elem, from_integer(BigInt(n), size_type()));
++      exprt v("constant", at);
++      for (unsigned i = 0; i < n; ++i)
++        v.copy_to_operands(x);
++      return v;
++    }
++    // @reduce(.Op, v): horizontally fold the lanes of v (no SMT primitive — we
++    // unroll, the lane count is static).
++    if (name == "@reduce" && args.size() == 2)
++    {
++      const std::string rop = args[0].at("name").get<std::string>();
++      exprt v = convert_expr(args[1]);
++      if (v.type().id() != typet::t_array)
++        throw std::runtime_error("@reduce expects a @Vector operand");
++      const typet elem = to_array_type(v.type()).subtype();
++      const unsigned n = vector_len(v.type());
++      v = materialize(v, locationt());
++      auto combine = [&](const exprt &acc, const exprt &x) -> exprt {
++        if (rop == "And")
++          return elem.is_bool() ? exprt(and_exprt(acc, x))
++                                : bitop(exprt::i_bitand, elem, acc, x);
++        if (rop == "Or")
++          return elem.is_bool() ? exprt(or_exprt(acc, x))
++                                : bitop(exprt::i_bitor, elem, acc, x);
++        if (rop == "Xor")
++          return elem.is_bool()
++                   ? exprt(binary_relation_exprt(acc, "notequal", x))
++                   : bitop(exprt::i_bitxor, elem, acc, x);
++        if (rop == "Add")
++          return bitop(exprt::plus, elem, acc, x);
++        if (rop == "Mul")
++          return bitop(exprt::mult, elem, acc, x);
++        if (rop == "Min")
++          return if_exprt(binary_relation_exprt(acc, "<", x), acc, x);
++        if (rop == "Max")
++          return if_exprt(binary_relation_exprt(acc, ">", x), acc, x);
++        throw std::runtime_error("unsupported @reduce op: ." + rop);
++      };
++      exprt acc = vector_lane(v, 0);
++      for (unsigned i = 1; i < n; ++i)
++        acc = combine(acc, vector_lane(v, i));
++      return acc;
++    }
+     // Bit-manipulation builtins.
+     if (name == "@popCount" && args.size() == 1)
+     {
+diff --git a/src/zig-frontend/zig_converter.h b/src/zig-frontend/zig_converter.h
+index cffc91934b..3ca5733b69 100644
+--- a/src/zig-frontend/zig_converter.h
++++ b/src/zig-frontend/zig_converter.h
+@@ -61,6 +61,20 @@ private:
+   // give integer/bool literals the right width without a redundant cast).
+   exprt convert_expr(const nlohmann::json &e, const typet *expected = nullptr);
+ 
++  // --- SIMD (Zig `@Vector(N, T)` is modelled as an ESBMC array `[N]T`) -------
++  // Resolve a type-expression node (`ident` name or `@Vector(N, T)` builtin).
++  typet type_from_node(const nlohmann::json &n) const;
++  // Lane count / element of a vector (array) type.
++  static unsigned vector_len(const typet &t);
++  // Read lane `i` of vector `v`.
++  exprt vector_lane(const exprt &v, unsigned i) const;
++  // Element-wise binary op on two `@Vector` operands (lhs already converted).
++  exprt convert_vector_binop(const std::string &op, exprt lhs, const nlohmann::json &rhs);
++  // Per-lane cast of a vector value to `target` (`@as`/`@intCast`/...).
++  exprt vector_cast(exprt v, const typet &target);
++  // Hoist `e` into a fresh local (decl+assign via pending_stmts_) and return it.
++  exprt materialize(const exprt &e, const locationt &l);
++
+   // Statement-position call (assert intrinsic or void call).
+   void convert_call_stmt(const nlohmann::json &call, code_blockt &block);
+ 
+diff --git a/regression/zig/simd_dot_pass/main.zig b/regression/zig/simd_dot_pass/main.zig
+new file mode 100644
+index 0000000000..8b013f82d0
+--- /dev/null
++++ b/regression/zig/simd_dot_pass/main.zig
+@@ -0,0 +1,14 @@
++// @Vector widening (@intCast), element-wise multiply, and @reduce(.Add): a
++// 2-lane dot product must equal the scalar computation.
++fn dot(a0: u8, a1: u8, b0: u8, b1: u8) u32 {
++    const a8: @Vector(2, u8) = .{ a0, a1 };
++    const b8: @Vector(2, u8) = .{ b0, b1 };
++    const a: @Vector(2, u32) = @intCast(a8);
++    const b: @Vector(2, u32) = @intCast(b8);
++    const p = a * b;
++    return @reduce(.Add, p);
++}
++fn run(a0: u8, a1: u8, b0: u8, b1: u8) void {
++    const d = dot(a0, a1, b0, b1);
++    assert(d == @as(u32, a0) * b0 + @as(u32, a1) * b1);
++}
+diff --git a/regression/zig/simd_dot_pass/test.desc b/regression/zig/simd_dot_pass/test.desc
+new file mode 100644
+index 0000000000..3ae16468c7
+--- /dev/null
++++ b/regression/zig/simd_dot_pass/test.desc
+@@ -0,0 +1,4 @@
++CORE
++main.zig
++--function run --no-unwinding-assertions
++^VERIFICATION SUCCESSFUL$
+diff --git a/regression/zig/simd_reduce_fail/main.zig b/regression/zig/simd_reduce_fail/main.zig
+new file mode 100644
+index 0000000000..a11a17ca35
+--- /dev/null
++++ b/regression/zig/simd_reduce_fail/main.zig
+@@ -0,0 +1,12 @@
++// The same vectorized "any lane >= threshold", but the harness asserts the
++// negation, which is reachable (some lane can be >= t).
++fn anyGE(a: u8, b: u8, c: u8, d: u8, t: u8) bool {
++    const v: @Vector(4, u8) = .{ a, b, c, d };
++    const thr: @Vector(4, u8) = @splat(t);
++    const ge = v >= thr;
++    return @reduce(.Or, ge);
++}
++fn run(a: u8, b: u8, c: u8, d: u8, t: u8) void {
++    const any = anyGE(a, b, c, d, t);
++    assert(!any);
++}
+diff --git a/regression/zig/simd_reduce_fail/test.desc b/regression/zig/simd_reduce_fail/test.desc
+new file mode 100644
+index 0000000000..81aa7f4e62
+--- /dev/null
++++ b/regression/zig/simd_reduce_fail/test.desc
+@@ -0,0 +1,4 @@
++CORE
++main.zig
++--function run --no-unwinding-assertions
++^VERIFICATION FAILED$
+diff --git a/regression/zig/simd_reduce_pass/main.zig b/regression/zig/simd_reduce_pass/main.zig
+new file mode 100644
+index 0000000000..5999c4df1e
+--- /dev/null
++++ b/regression/zig/simd_reduce_pass/main.zig
+@@ -0,0 +1,16 @@
++// @Vector + @splat + element-wise compare + @reduce(.Or): a vectorized
++// "any lane >= threshold" must agree with the scalar disjunction.
++fn anyGE(a: u8, b: u8, c: u8, d: u8, t: u8) bool {
++    const v: @Vector(4, u8) = .{ a, b, c, d };
++    const thr: @Vector(4, u8) = @splat(t);
++    const ge = v >= thr;
++    return @reduce(.Or, ge);
++}
++fn run(a: u8, b: u8, c: u8, d: u8, t: u8) void {
++    const any = anyGE(a, b, c, d, t);
++    if (any) {
++        assert(a >= t or b >= t or c >= t or d >= t);
++    } else {
++        assert(a < t and b < t and c < t and d < t);
++    }
++}
+diff --git a/regression/zig/simd_reduce_pass/test.desc b/regression/zig/simd_reduce_pass/test.desc
+new file mode 100644
+index 0000000000..3ae16468c7
+--- /dev/null
++++ b/regression/zig/simd_reduce_pass/test.desc
+@@ -0,0 +1,4 @@
++CORE
++main.zig
++--function run --no-unwinding-assertions
++^VERIFICATION SUCCESSFUL$
