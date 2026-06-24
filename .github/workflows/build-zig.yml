@@ -1,0 +1,41 @@
+# Builds ESBMC with the Zig frontend enabled and runs the Zig regression suite,
+# with the entire toolchain (Zig 0.15.2 + LLVM 20 + build deps) provisioned by
+# the repo's flake.nix. Runs on Linux, where nixpkgs' Zig links hermetically.
+name: Zig frontend (Nix)
+
+on:
+  push:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'src/zig-frontend/**'
+      - 'src/langapi/mode.*'
+      - 'regression/zig/**'
+      - '.github/workflows/build-zig.yml'
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'src/zig-frontend/**'
+      - 'src/langapi/mode.*'
+      - 'regression/zig/**'
+      - '.github/workflows/build-zig.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build + test Zig frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Show pinned toolchain
+        run: nix develop --command bash -c 'zig version && llvm-config --version'
+
+      - name: Configure + build (Zig frontend enabled)
+        run: nix run .#build
+
+      - name: Run Zig regression suite
+        run: nix run .#test
