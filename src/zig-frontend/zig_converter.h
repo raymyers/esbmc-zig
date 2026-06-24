@@ -27,9 +27,16 @@ private:
   // Map a Zig type name ("i32", "u8", "usize", "bool", "void") to an ESBMC type.
   typet zig_type(const std::string &name) const;
 
+  // A Zig slice `[]T` is modelled as a fat pointer struct { [*]T ptr; usize len; }.
+  typet slice_type(const typet &elem) const;
+  static bool is_slice(const typet &t);
+
   void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
   void convert_block(const nlohmann::json &stmts, code_blockt &block);
+  // convert_stmt wraps convert_stmt_impl to hoist any slice-bounds assertions
+  // queued while converting the statement's expressions to just before it.
   void convert_stmt(const nlohmann::json &stmt, code_blockt &block);
+  void convert_stmt_impl(const nlohmann::json &stmt, code_blockt &block);
   // Desugar `for (iterable) |x|` / `for (lo..hi) |i|` into an indexed while.
   void convert_for(const nlohmann::json &stmt, code_blockt &block);
 
@@ -57,5 +64,11 @@ private:
   std::map<std::string, const symbolt *> scope;     // var name -> symbol
   std::map<std::string, const symbolt *> functions; // fn name -> symbol
   std::map<std::string, typet> struct_types;        // struct name -> struct_typet
+  // Slice fat-pointer struct types, cached by element-type key (built lazily
+  // from a const context, hence mutable).
+  mutable std::map<std::string, typet> slice_types_;
+  // Slice-bounds (`i < len`) checks queued during expression conversion and
+  // flushed before the enclosing statement.
+  std::vector<exprt> pending_asserts_;
   unsigned tmp_counter = 0;
 };

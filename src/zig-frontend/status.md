@@ -97,10 +97,15 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 ### P0 — the gateway
 - [x] **Array-length `≥256` truncation fix** (above) — restores soundness of
       every `[256]+` lookup table, the core of every decoder.
-- [ ] **Slices `[]T` / `[*]T`** — ptr+len model, `.len`, bounded indexing,
-      slicing `a[i..j]`. ~All real leaf signatures take slices; nothing real
-      verifies without it. Free: OOB on every slice access, length-relation
-      bugs. Cost: high (symbolic-length memory model) — but it is *the* unlock.
+- [x] **Slices `[]T`** — fat-pointer `{ptr, len}` model, `.len`, bounded
+      indexing with a hoisted `i < len` check (regression: `slice_len`,
+      `slice_index_pass`, `slice_index_fail`). Slice parameters get a
+      fixed-capacity nondet backing with `assume(len <= cap)`; indexing reads
+      the backing and the Zig length bound is asserted separately.
+      *(A symbolic-length backing is the cleaner model but currently crashes
+      symex — see P0 follow-ups.)*
+- [ ] Slicing `a[i..j]` / `a[i..]` (produce a sub-slice); `s.ptr` deref;
+      symbolic-length backing (drop the fixed-cap `assume`)
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [ ] **Bitwise + shifts** `& | ^ << >> ~` — the body of every codec/hash;

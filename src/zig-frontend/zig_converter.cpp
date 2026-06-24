@@ -50,15 +50,23 @@ typet zig_converter::zig_type(const std::string &name) const
       rest = trim(rest.substr(6));
     return pointer_typet(zig_type(rest));
   }
-  // Fixed-size array `[N]T`.
+  // `[]T` slice, `[*]T` many-item pointer, or `[N]T` fixed-size array.
   if (!name.empty() && name[0] == '[')
   {
     size_t close = name.find(']');
     if (close != std::string::npos)
     {
       const std::string n = trim(name.substr(1, close - 1));
-      const std::string elem = trim(name.substr(close + 1));
-      bool digits = !n.empty();
+      std::string elem = trim(name.substr(close + 1));
+      if (elem.rfind("const ", 0) == 0) // `[]const T` / `[*]const T`
+        elem = trim(elem.substr(6));
+
+      if (n.empty()) // []T : slice (fat pointer)
+        return slice_type(zig_type(elem));
+      if (n == "*") // [*]T : many-item pointer
+        return pointer_typet(zig_type(elem));
+
+      bool digits = true;
       for (char c : n)
         if (!isdigit(static_cast<unsigned char>(c)))
           digits = false;
@@ -91,6 +99,35 @@ typet zig_converter::zig_type(const std::string &name) const
     }
   }
   throw std::runtime_error("unsupported Zig type: " + name);
+}
+
+bool zig_converter::is_slice(const typet &t)
+{
+  return t.is_struct() && to_struct_type(t).get("tag").as_string().rfind(
+                            "zig_slice", 0) == 0;
+}
+
+typet zig_converter::slice_type(const typet &elem) const
+{
+  const std::string key =
+    elem.id_string() + ":" + elem.get("width").as_string();
+  auto it = slice_types_.find(key);
+  if (it != slice_types_.end())
+    return it->second;
+
+  struct_typet st;
+  st.set("tag", "zig_slice_" + key);
+  struct_typet::componentt ptr("ptr", pointer_typet(elem));
+  ptr.set_base_name("ptr");
+  ptr.set_pretty_name("ptr");
+  st.components().push_back(ptr);
+  struct_typet::componentt len("len", size_type());
+  len.set_base_name("len");
+  len.set_pretty_name("len");
+  st.components().push_back(len);
+
+  slice_types_[key] = st;
+  return st;
 }
 
 exprt zig_converter::coerce(const exprt &e, const typet &target) const
@@ -229,6 +266,24 @@ void zig_converter::convert_block(const json &stmts, code_blockt &block)
 
 void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
 {
+  std::vector<exprt> saved;
+  saved.swap(pending_asserts_);
+  code_blockt tmp;
+  convert_stmt_impl(stmt, tmp);
+  // Emit queued slice-bounds checks just before the statement they guard.
+  for (const exprt &c : pending_asserts_)
+  {
+    code_assertt a(c);
+    a.location() = loc(stmt);
+    block.move_to_operands(a);
+  }
+  for (const auto &op : tmp.operands())
+    block.copy_to_operands(op);
+  pending_asserts_.swap(saved);
+}
+
+void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
+{
   const std::string kind = stmt.at("kind").get<std::string>();
 
   if (kind == "decl")
@@ -283,6 +338,14 @@ void zig_converter::convert_stmt(const json &stmt, code_blockt &block)
 
   if (kind == "assign")
   {
+    // `_ = expr;` discards: run a call for its effects, otherwise drop it.
+    const json &tgt = stmt.at("target");
+    if (tgt.at("kind") == "ident" && tgt.value("name", std::string()) == "_")
+    {
+      if (stmt.at("value").at("kind") == "call")
+        convert_call_stmt(stmt.at("value"), block);
+      return;
+    }
     exprt target = convert_expr(stmt.at("target"));
     exprt value = coerce(convert_expr(stmt.at("value"), &target.type()), target.type());
     code_assignt assign(target, value);
@@ -561,6 +624,19 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     // access out of bounds).
     exprt arr = convert_expr(e.at("array"));
     exprt idx = coerce(convert_expr(e.at("index")), index_type());
+    // A slice indexes through its `ptr` member; the symbolic-length backing
+    // buffer (set up in the harness) gives the bounds check against `len`.
+    if (is_slice(arr.type()))
+    {
+      const struct_typet &st = to_struct_type(arr.type());
+      // Zig bounds rule: i < s.len. Queue it for the enclosing statement; the
+      // access itself goes through ptr into the (fixed-capacity) backing buffer.
+      exprt len = member_exprt(arr, "len", size_type());
+      pending_asserts_.push_back(
+        binary_relation_exprt(coerce(idx, size_type()), "<", len));
+      exprt ptr = member_exprt(arr, "ptr", st.get_component("ptr").type());
+      return index_exprt(ptr, idx);
+    }
     return index_exprt(arr, idx);
   }
 
@@ -570,6 +646,12 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     exprt obj = convert_expr(e.at("object"));
     if (field == "len" && obj.type().is_array())
       return to_array_type(obj.type()).size();
+    if (is_slice(obj.type()))
+    {
+      const struct_typet &st = to_struct_type(obj.type());
+      if (st.has_component(field)) // .len or .ptr
+        return member_exprt(obj, field, st.get_component(field).type());
+    }
     if (obj.type().is_struct())
     {
       const struct_typet &st = to_struct_type(obj.type());
@@ -782,27 +864,62 @@ void zig_converter::build_harness()
 
   // Declare a nondeterministic local for each parameter (an undeclared-value
   // local is explored over all values by symex) and pass them to the entry.
-  code_function_callt call;
-  call.function() = symbol_expr(entry_sym);
-  for (const auto &arg : ft.arguments())
-  {
-    const std::string id = "zig::harness::arg" + std::to_string(tmp_counter++);
+  auto make_local = [&](const typet &t) {
     symbolt s;
     s.mode = "C";
-    s.id = id;
-    s.name = id;
-    s.set_type(arg.type());
+    s.id = "zig::harness::v" + std::to_string(tmp_counter++);
+    s.name = s.id;
+    s.set_type(t);
     s.lvalue = true;
     s.file_local = true;
     s.static_lifetime = false;
     s.location = l;
     s.module = filename;
     const symbolt *added = context.move_symbol_to_context(s);
-
     code_declt decl(symbol_expr(*added));
     decl.location() = l;
     main_body.move_to_operands(decl);
-    call.arguments().push_back(symbol_expr(*added));
+    return added;
+  };
+
+  code_function_callt call;
+  call.function() = symbol_expr(entry_sym);
+  for (const auto &arg : ft.arguments())
+  {
+    if (is_slice(arg.type()))
+    {
+      // Back the slice with a fixed-capacity buffer and a nondet length bounded
+      // by it: pass { ptr: &backing[0], len }, assume(len <= cap). Slice indexing
+      // reads/writes the backing; the `i < len` Zig bound is asserted separately
+      // (see the slice case in convert_expr). cap bounds the verification, like
+      // an unwind bound. (A symbolic-length backing is the cleaner model but is
+      // not yet handled by symex.)
+      const unsigned SLICE_CAP = 4096;
+      const struct_typet &st = to_struct_type(arg.type());
+      const typet ptr_t = st.get_component("ptr").type();
+      const typet elem = ptr_t.subtype();
+
+      const symbolt *backing = make_local(
+        array_typet(elem, from_integer(BigInt(SLICE_CAP), size_type())));
+      const symbolt *len = make_local(size_type());
+      main_body.copy_to_operands(code_assumet(binary_relation_exprt(
+        symbol_expr(*len), "<=", from_integer(BigInt(SLICE_CAP), size_type()))));
+      const symbolt *sl = make_local(arg.type());
+
+      exprt first =
+        index_exprt(symbol_expr(*backing), from_integer(BigInt(0), index_type()));
+      main_body.copy_to_operands(code_assignt(
+        member_exprt(symbol_expr(*sl), "ptr", ptr_t),
+        address_of_exprt(first)));
+      main_body.copy_to_operands(code_assignt(
+        member_exprt(symbol_expr(*sl), "len", size_type()),
+        symbol_expr(*len)));
+      call.arguments().push_back(symbol_expr(*sl));
+    }
+    else
+    {
+      call.arguments().push_back(symbol_expr(*make_local(arg.type())));
+    }
   }
   call.location() = l;
   main_body.move_to_operands(call);
