@@ -176,6 +176,11 @@ const Dumper = struct {
                 try d.w("}");
             },
             .unreachable_literal => try d.w("{\"kind\":\"unreachable\"}"),
+            .enum_literal => {
+                try d.w("{\"kind\":\"enum_lit\",\"name\":");
+                try d.wJsonStr(tree.tokenSlice(tree.nodeMainToken(node)));
+                try d.w("}");
+            },
             .array_access => {
                 const lr = tree.nodeData(node).node_and_node;
                 try d.w("{\"kind\":\"index\",\"array\":");
@@ -500,25 +505,31 @@ const Dumper = struct {
 
     // ---- functions ---------------------------------------------------------
 
-    // `const Name = struct { f: T, ... };` -> a named struct type definition.
-    fn emitStructType(d: *Dumper, name: []const u8, cd: Ast.full.ContainerDecl) !void {
+    // `const Name = struct {...};` / `enum {...}` -> a named type definition.
+    fn emitTypeDecl(d: *Dumper, name: []const u8, cd: Ast.full.ContainerDecl) !void {
+        const kw = d.tree.tokenSlice(cd.ast.main_token);
+        const is_enum = std.mem.eql(u8, kw, "enum");
         try d.w("{\"name\":");
         try d.wJsonStr(name);
-        try d.w(",\"fields\":[");
+        try d.w(if (is_enum) ",\"kind\":\"enum\",\"values\":[" else ",\"kind\":\"struct\",\"fields\":[");
         var first = true;
         for (cd.ast.members) |m| {
             const cf = d.tree.fullContainerField(m) orelse continue;
             if (!first) try d.w(",");
             first = false;
-            try d.w("{\"name\":");
-            try d.wJsonStr(d.tree.tokenSlice(cf.ast.main_token));
-            try d.w(",\"type\":");
-            if (cf.ast.type_expr.unwrap()) |te| {
-                try d.wJsonStr(d.src(te));
+            if (is_enum) {
+                try d.wJsonStr(d.tree.tokenSlice(cf.ast.main_token));
             } else {
-                try d.w("null");
+                try d.w("{\"name\":");
+                try d.wJsonStr(d.tree.tokenSlice(cf.ast.main_token));
+                try d.w(",\"type\":");
+                if (cf.ast.type_expr.unwrap()) |te| {
+                    try d.wJsonStr(d.src(te));
+                } else {
+                    try d.w("null");
+                }
+                try d.w("}");
             }
-            try d.w("}");
         }
         try d.w("]}");
     }
@@ -582,11 +593,11 @@ fn dump(gpa: std.mem.Allocator, tree: Ast, filename: []const u8, out: *std.Array
         const init = vd.ast.init_node.unwrap() orelse continue;
         var cbuf: [2]Node.Index = undefined;
         const cd = tree.fullContainerDecl(&cbuf, init) orelse continue;
-        // Only plain structs for now (skip enum/union/opaque/tagged).
-        if (!std.mem.eql(u8, tree.tokenSlice(cd.ast.main_token), "struct")) continue;
+        const kw = tree.tokenSlice(cd.ast.main_token);
+        if (!std.mem.eql(u8, kw, "struct") and !std.mem.eql(u8, kw, "enum")) continue;
         if (!first_ty) try d.w(",");
         first_ty = false;
-        try d.emitStructType(tree.tokenSlice(vd.ast.mut_token + 1), cd);
+        try d.emitTypeDecl(tree.tokenSlice(vd.ast.mut_token + 1), cd);
     }
 
     try d.w("],\"functions\":[");

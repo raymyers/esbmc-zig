@@ -39,6 +39,9 @@ private:
   typet error_union_type(const typet &elem) const;
   static bool is_error_union(const typet &t);
 
+  // A Zig `enum` is modelled as a tagged unsignedbv with named values.
+  static bool is_enum(const typet &t);
+
   void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
   void convert_block(const nlohmann::json &stmts, code_blockt &block);
   // convert_stmt wraps convert_stmt_impl to hoist any slice-bounds assertions
@@ -75,6 +78,8 @@ private:
   std::map<std::string, const symbolt *> scope;     // var name -> symbol
   std::map<std::string, const symbolt *> functions; // fn name -> symbol
   std::map<std::string, typet> struct_types;        // struct name -> struct_typet
+  std::map<std::string, typet> enum_types;          // enum name -> tagged uint
+  std::map<std::string, std::map<std::string, long>> enum_values; // name -> {tag:val}
   // Slice fat-pointer struct types, cached by element-type key (built lazily
   // from a const context, hence mutable).
   mutable std::map<std::string, typet> slice_types_;

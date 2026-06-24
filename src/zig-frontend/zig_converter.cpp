@@ -46,6 +46,11 @@ typet zig_converter::zig_type(const std::string &name) const
       return error_union_type(zig_type(trim(name.substr(bang + 1))));
   }
   {
+    auto it = enum_types.find(name);
+    if (it != enum_types.end())
+      return it->second;
+  }
+  {
     auto it = struct_types.find(name);
     if (it != struct_types.end())
       return it->second;
@@ -173,6 +178,11 @@ bool zig_converter::is_error_union(const typet &t)
          to_struct_type(t).get("tag").as_string().rfind("zig_erru", 0) == 0;
 }
 
+bool zig_converter::is_enum(const typet &t)
+{
+  return t.is_unsignedbv() && t.get("tag").as_string().rfind("enum:", 0) == 0;
+}
+
 typet zig_converter::error_union_type(const typet &elem) const
 {
   const std::string key =
@@ -237,6 +247,16 @@ void zig_converter::convert()
     for (const json &ty : ast.at("types"))
     {
       const std::string name = ty.at("name").get<std::string>();
+      if (ty.value("kind", std::string("struct")) == "enum")
+      {
+        typet et = unsignedbv_typet(32);
+        et.set("tag", "enum:" + name);
+        enum_types[name] = et;
+        long v = 0;
+        for (const json &val : ty.at("values"))
+          enum_values[name][val.get<std::string>()] = v++;
+        continue;
+      }
       struct_typet st;
       st.set("tag", name);
       for (const json &f : ty.at("fields"))
@@ -688,7 +708,9 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
     block.move_to_operands(a);
   }
 
-  // `__sw` matches one prong's value list.
+  // `__sw` matches one prong's value list. Case values take the scrutinee's
+  // type as their expected type so enum literals (`.tag`) resolve.
+  const typet swt = swe.type();
   auto match = [&](const json &values) {
     exprt result;
     result.make_nil();
@@ -698,12 +720,12 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
       if (item.contains("range"))
         m = and_exprt(
           binary_relation_exprt(
-            swe, ">=", coerce(convert_expr(item.at("range").at("low")), swe.type())),
+            swe, ">=", coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
           binary_relation_exprt(
-            swe, "<=", coerce(convert_expr(item.at("range").at("high")), swe.type())));
+            swe, "<=", coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
       else
         m = equality_exprt(
-          swe, coerce(convert_expr(item.at("value")), swe.type()));
+          swe, coerce(convert_expr(item.at("value"), &swt), swt));
       result = result.is_nil() ? m : exprt(or_exprt(result, m));
     }
     return result;
@@ -799,6 +821,20 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
   if (kind == "bool")
     return gen_boolean(e.at("value").get<bool>());
+
+  if (kind == "enum_lit")
+  {
+    if (!expected || !is_enum(*expected))
+      throw std::runtime_error("enum literal `." +
+                               e.value("name", std::string()) +
+                               "` requires a known enum type");
+    const std::string ename = expected->get("tag").as_string().substr(5);
+    const std::string lit = e.at("name").get<std::string>();
+    auto vit = enum_values[ename].find(lit);
+    if (vit == enum_values[ename].end())
+      throw std::runtime_error("no enum value ." + lit + " in " + ename);
+    return from_integer(BigInt(vit->second), *expected);
+  }
 
   if (kind == "null")
   {
@@ -1312,7 +1348,17 @@ void zig_converter::build_harness()
     }
     else
     {
-      call.arguments().push_back(symbol_expr(*make_local(arg.type())));
+      const symbolt *a = make_local(arg.type());
+      // An enum parameter only ranges over its declared values.
+      if (is_enum(arg.type()))
+      {
+        const std::string ename = arg.type().get("tag").as_string().substr(5);
+        main_body.copy_to_operands(code_assumet(binary_relation_exprt(
+          symbol_expr(*a),
+          "<",
+          from_integer(BigInt(enum_values[ename].size()), arg.type()))));
+      }
+      call.arguments().push_back(symbol_expr(*a));
     }
   }
   call.location() = l;

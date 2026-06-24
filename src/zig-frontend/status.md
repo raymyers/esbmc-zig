@@ -133,8 +133,12 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       `{ bool has; T val; }`; `.?` asserts `has` (null-unwrap safety); a plain
       `T` wraps to a present optional (regression: `optional_pass`,
       `optional_unwrap_fail`). *(`if (o) |x|` capture not yet.)*
-- [ ] **Tagged unions / enums** — `bun.String` tags, MIME categories, ownership
-      unions. Free: wrong-variant access. Cost: medium.
+- [x] **Enums** — `enum { a, b, c }` as a tagged uint with named values; `.tag`
+      literals, comparison, and `switch` dispatch; enum parameters are assumed
+      in-range (regression: `enum_pass`, `enum_nonexhaustive_fail`). Switch case
+      values now take the scrutinee's type, so typed-switch dispatch resolves.
+- [ ] **Tagged unions** `union(enum)` — `{ tag; payload }`; `v.field` asserts
+      the active tag (wrong-variant access). *(The remaining P2 property.)*
 
 ### P3 — integration (extract → point at `src/` in CI)
 - [ ] **comptime params + imports / multi-file** — verify in situ. Cost: high.
