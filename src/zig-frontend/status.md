@@ -152,9 +152,12 @@ reachable set is "pure table / arithmetic / slice leaves" — small, because the
 hot codec loops are SIMD-vectorized and `comptime`-parameterized. Prioritized
 *coverage* unlocks (most impactful first):
 
-1. [ ] **SIMD builtins** `@Vector` / `@splat` / `@reduce` / `@popCount` / `@ctz`
-       / `@bitCast` — the single biggest blocker; most codec inner loops are
-       vectorized, so without it the verifiable surface is the scalar tail only.
+1. **SIMD** — the single biggest blocker; most codec inner loops are vectorized.
+   - [x] Scalar bit builtins `@popCount` / `@byteSwap` / `@bitCast`
+         (regression: `bit_builtins`).
+   - [ ] Vectors `@Vector(N,T)` / `@splat` / `@reduce` + element-wise ops — the
+         core unlock (vectorized scan loops); `@ctz` / `@clz` (no ESBMC
+         primitive — needs modeling) for find-first-match tails.
 2. [x] **Char literals** `'0'`, `'A'` — done (`char_literal`).
 3. [ ] **`comptime` params** — many leaves are comptime-parameterized.
 4. [ ] **`@import("bun")` / `std` operational models** (P3) — for helper-calling

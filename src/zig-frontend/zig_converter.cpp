@@ -1245,6 +1245,27 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     if ((name == "@intCast" || name == "@truncate") && args.size() == 1 &&
         expected != nullptr)
       return coerce(convert_expr(args[0]), *expected);
+    // Bit-manipulation builtins.
+    if (name == "@popCount" && args.size() == 1)
+    {
+      exprt v = convert_expr(args[0]);
+      exprt r("popcount", v.type());
+      r.copy_to_operands(v);
+      return r;
+    }
+    if (name == "@byteSwap" && args.size() == 1)
+    {
+      exprt v = convert_expr(args[0]);
+      exprt r("bswap", v.type());
+      r.copy_to_operands(v);
+      return r;
+    }
+    if (name == "@bitCast" && args.size() == 1 && expected != nullptr)
+    {
+      exprt r("bitcast", *expected);
+      r.copy_to_operands(convert_expr(args[0]));
+      return r;
+    }
     throw std::runtime_error("unsupported Zig builtin: " + name);
   }
 
