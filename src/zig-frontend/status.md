@@ -124,7 +124,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 ### P2 — safety-type tier (new property classes BMC earns over fuzzing)
 - [ ] **Error unions `E!T`, `try` / `catch`** — Bun's fallible-call idiom.
       Free: unhandled-error. Cost: medium-high (Zig-specific lowering).
-- [ ] **Optionals `?T`, `.?`, `orelse`** — free: null-unwrap safety.
+- [x] **Optionals `?T`, `.?`, `orelse`, `null`** — modelled as
+      `{ bool has; T val; }`; `.?` asserts `has` (null-unwrap safety); a plain
+      `T` wraps to a present optional (regression: `optional_pass`,
+      `optional_unwrap_fail`). *(`if (o) |x|` capture not yet.)*
 - [ ] **Tagged unions / enums** — `bun.String` tags, MIME categories, ownership
       unions. Free: wrong-variant access. Cost: medium.
 

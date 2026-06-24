@@ -31,6 +31,10 @@ private:
   typet slice_type(const typet &elem) const;
   static bool is_slice(const typet &t);
 
+  // A Zig optional `?T` is modelled as struct { bool has; T val; }.
+  typet optional_type(const typet &elem) const;
+  static bool is_optional(const typet &t);
+
   void convert_function(const nlohmann::json &fn, symbolt &fn_symbol);
   void convert_block(const nlohmann::json &stmts, code_blockt &block);
   // convert_stmt wraps convert_stmt_impl to hoist any slice-bounds assertions
@@ -70,6 +74,7 @@ private:
   // Slice fat-pointer struct types, cached by element-type key (built lazily
   // from a const context, hence mutable).
   mutable std::map<std::string, typet> slice_types_;
+  mutable std::map<std::string, typet> optional_types_;
   // Slice-bounds (`i < len`) checks queued during expression conversion and
   // flushed before the enclosing statement.
   std::vector<exprt> pending_asserts_;

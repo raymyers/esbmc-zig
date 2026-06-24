@@ -37,6 +37,8 @@ typet zig_converter::zig_type(const std::string &name) const
     return bool_type();
   if (name == "void")
     return empty_typet();
+  if (!name.empty() && name[0] == '?') // optional `?T`
+    return optional_type(zig_type(trim(name.substr(1))));
   {
     auto it = struct_types.find(name);
     if (it != struct_types.end())
@@ -130,10 +132,48 @@ typet zig_converter::slice_type(const typet &elem) const
   return st;
 }
 
+bool zig_converter::is_optional(const typet &t)
+{
+  return t.is_struct() &&
+         to_struct_type(t).get("tag").as_string().rfind("zig_opt", 0) == 0;
+}
+
+typet zig_converter::optional_type(const typet &elem) const
+{
+  const std::string key =
+    elem.id_string() + ":" + elem.get("width").as_string();
+  auto it = optional_types_.find(key);
+  if (it != optional_types_.end())
+    return it->second;
+
+  struct_typet st;
+  st.set("tag", "zig_opt_" + key);
+  struct_typet::componentt has("has", bool_type());
+  has.set_base_name("has");
+  has.set_pretty_name("has");
+  st.components().push_back(has);
+  struct_typet::componentt val("val", elem);
+  val.set_base_name("val");
+  val.set_pretty_name("val");
+  st.components().push_back(val);
+
+  optional_types_[key] = st;
+  return st;
+}
+
 exprt zig_converter::coerce(const exprt &e, const typet &target) const
 {
   if (e.type() == target)
     return e;
+  // Wrap a plain value into a present optional: `?T` from a `T`.
+  if (is_optional(target) && !is_optional(e.type()))
+  {
+    const typet vt = to_struct_type(target).get_component("val").type();
+    struct_exprt some(target);
+    some.operands().push_back(gen_boolean(true));
+    some.operands().push_back(coerce(e, vt));
+    return some;
+  }
   return typecast_exprt(e, target);
 }
 
@@ -698,6 +738,41 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
   if (kind == "bool")
     return gen_boolean(e.at("value").get<bool>());
+
+  if (kind == "null")
+  {
+    if (!expected || !is_optional(*expected))
+      throw std::runtime_error("`null` requires a known optional type");
+    const typet vt = to_struct_type(*expected).get_component("val").type();
+    struct_exprt none(*expected);
+    none.operands().push_back(gen_boolean(false));
+    none.operands().push_back(gen_zero(vt));
+    return none;
+  }
+
+  if (kind == "unwrap")
+  {
+    // o.? -> assert(o.has); o.val. Null-unwrap safety.
+    exprt o = convert_expr(e.at("operand"));
+    if (!is_optional(o.type()))
+      throw std::runtime_error("`.?` on a non-optional");
+    const struct_typet &st = to_struct_type(o.type());
+    pending_asserts_.push_back(member_exprt(o, "has", bool_type()));
+    return member_exprt(o, "val", st.get_component("val").type());
+  }
+
+  if (kind == "orelse")
+  {
+    // o orelse d -> o.has ? o.val : d.
+    exprt o = convert_expr(e.at("lhs"));
+    if (!is_optional(o.type()))
+      throw std::runtime_error("`orelse` on a non-optional");
+    const struct_typet &st = to_struct_type(o.type());
+    const typet vt = st.get_component("val").type();
+    exprt def = coerce(convert_expr(e.at("rhs"), &vt), vt);
+    return if_exprt(
+      member_exprt(o, "has", bool_type()), member_exprt(o, "val", vt), def);
+  }
 
   if (kind == "ident")
   {

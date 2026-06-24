@@ -98,6 +98,8 @@ const Dumper = struct {
                     try d.w("{\"kind\":\"bool\",\"value\":");
                     try d.w(name);
                     try d.w("}");
+                } else if (std.mem.eql(u8, name, "null")) {
+                    try d.w("{\"kind\":\"null\"}");
                 } else {
                     try d.w("{\"kind\":\"ident\",\"name\":");
                     try d.wJsonStr(name);
@@ -142,6 +144,19 @@ const Dumper = struct {
             .shl => try d.emitBinop(node, "<<"),
             .shr => try d.emitBinop(node, ">>"),
             .bit_not => try d.emitUnop(node, "~"),
+            .unwrap_optional => {
+                try d.w("{\"kind\":\"unwrap\",\"operand\":");
+                try d.emitExpr(tree.nodeData(node).node_and_token[0]);
+                try d.w("}");
+            },
+            .@"orelse" => {
+                const lr = tree.nodeData(node).node_and_node;
+                try d.w("{\"kind\":\"orelse\",\"lhs\":");
+                try d.emitExpr(lr[0]);
+                try d.w(",\"rhs\":");
+                try d.emitExpr(lr[1]);
+                try d.w("}");
+            },
             .array_access => {
                 const lr = tree.nodeData(node).node_and_node;
                 try d.w("{\"kind\":\"index\",\"array\":");
