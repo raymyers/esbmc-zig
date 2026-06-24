@@ -738,6 +738,12 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     }
     if (op == "!")
       return not_exprt(to_bool(v));
+    if (op == "~")
+    {
+      exprt r(exprt::i_bitnot, v.type());
+      r.copy_to_operands(v);
+      return r;
+    }
     throw std::runtime_error("unsupported Zig unary op: " + op);
   }
 
@@ -772,6 +778,30 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     if (a != arith.end())
     {
       exprt result(a->second, common);
+      result.copy_to_operands(lhs, rhs);
+      return result;
+    }
+
+    // Bitwise (same width, like arithmetic).
+    if (op == "&" || op == "|" || op == "^")
+    {
+      irep_idt id = op == "&" ? exprt::i_bitand
+                    : op == "|" ? exprt::i_bitor
+                                : exprt::i_bitxor;
+      exprt result(id, common);
+      result.copy_to_operands(lhs, rhs);
+      return result;
+    }
+
+    // Shifts: result keeps the lhs type; `>>` is logical on unsigned operands
+    // (Zig), arithmetic on signed.
+    if (op == "<<" || op == ">>")
+    {
+      irep_idt id = op == "<<"
+                      ? irep_idt("shl")
+                      : (common.is_unsignedbv() ? irep_idt("lshr")
+                                                : irep_idt("ashr"));
+      exprt result(id, common);
       result.copy_to_operands(lhs, rhs);
       return result;
     }

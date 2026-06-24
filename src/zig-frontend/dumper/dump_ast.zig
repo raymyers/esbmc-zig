@@ -136,6 +136,12 @@ const Dumper = struct {
             .greater_or_equal => try d.emitBinop(node, ">="),
             .bool_and => try d.emitBinop(node, "and"),
             .bool_or => try d.emitBinop(node, "or"),
+            .bit_and => try d.emitBinop(node, "&"),
+            .bit_or => try d.emitBinop(node, "|"),
+            .bit_xor => try d.emitBinop(node, "^"),
+            .shl => try d.emitBinop(node, "<<"),
+            .shr => try d.emitBinop(node, ">>"),
+            .bit_not => try d.emitUnop(node, "~"),
             .array_access => {
                 const lr = tree.nodeData(node).node_and_node;
                 try d.w("{\"kind\":\"index\",\"array\":");

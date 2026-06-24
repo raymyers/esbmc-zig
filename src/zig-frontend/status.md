@@ -108,8 +108,9 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       symbolic-length backing (drop the fixed-cap `assume`)
 
 ### P1 — turn slices into verifiable transcoders (codec content)
-- [ ] **Bitwise + shifts** `& | ^ << >> ~` — the body of every codec/hash;
-      direct bitvector ops. Free: shift-overflow / mask-width bugs. Cost: low.
+- [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
+      logical on unsigned, arithmetic on signed (regression: `bitwise_ops`,
+      `bitwise_nondet`).
 - [ ] **`switch` + ranges + exhaustiveness** — byte-class / sequence-length
       dispatch, tag machines. Free: unhandled-case / non-exhaustive. Cost: medium.
 
