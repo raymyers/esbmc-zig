@@ -37,18 +37,18 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 
 **Control flow**
 - [x] `if` / `else`
-- [~] `while`
-- [~] `break` / `continue`
-- [~] `assign` statements (`x = expr;`)
+- [x] `while`
+- [x] `break` / `continue`
+- [x] `assign` statements (`x = expr;`)
 - [ ] `for` loops *(Milestone 3)*
 - [ ] `switch` *(Milestone 4)*
 
 **Expressions**
 - [x] int / bool literals, identifiers
 - [x] arithmetic `+ - * / %`, comparisons, `and` / `or`
-- [~] unary `-` / `!`
-- [~] wrapping `+% -% *%` *(currently same as plain — see safety note)*
-- [~] `@as(T, x)` / `@intCast(x)` / `@truncate(x)` casts
+- [x] unary `-` / `!`
+- [x] wrapping `+% -% *%` *(currently same as plain — see safety note)*
+- [x] `@as(T, x)` / `@intCast(x)` / `@truncate(x)` casts
 
 **Verification harness**
 - [x] `__ESBMC_main` calls entry with nondeterministic arguments
@@ -56,7 +56,8 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 - [x] Property proven over all inputs (`func_pass`) / counterexample found (`func_fail`)
 
 **Regression**
-- [x] `func_pass`, `func_fail`, `control_flow` (+ M1 tests) — 5/5 passing
+- [x] `func_pass`, `func_fail`, `control_flow`, `while_loop`, `break_continue`,
+      `unary_ops`, `wrapping`, `casts` (+ M1 tests) — 10/10 passing
 
 ## Milestone 3 — Aggregates & memory  ⬜
 - [ ] Arrays `[N]T` + indexing → free bounds checks (`index_exprt`)
