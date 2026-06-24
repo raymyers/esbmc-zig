@@ -145,10 +145,30 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [ ] **`@import("bun")` operational models** — stub `strings.indexOf`,
       allocators, … like ESBMC's libc models. Extends reach past pure leaves.
 
+## Bun coverage — empirical blockers (wider-corpus test)
+
+Batch-extracting leaf functions from Bun's string/codec files found the
+reachable set is "pure table / arithmetic / slice leaves" — small, because the
+hot codec loops are SIMD-vectorized and `comptime`-parameterized. Prioritized
+*coverage* unlocks (most impactful first):
+
+1. [ ] **SIMD builtins** `@Vector` / `@splat` / `@reduce` / `@popCount` / `@ctz`
+       / `@bitCast` — the single biggest blocker; most codec inner loops are
+       vectorized, so without it the verifiable surface is the scalar tail only.
+2. [x] **Char literals** `'0'`, `'A'` — done (`char_literal`).
+3. [ ] **`comptime` params** — many leaves are comptime-parameterized.
+4. [ ] **`@import("bun")` / `std` operational models** (P3) — for helper-calling
+       leaves; like ESBMC's libc models.
+
+(Whole-call-graph extraction and extractor robustness are tooling-side, not
+frontend.)
+
 ## Cross-cutting / refinements
 - [x] Free safety checks via IR (bounds / overflow / div-by-zero / null)
-- [ ] **Faithful overflow semantics** — checked `+ - *` (Zig panics) vs wrapping
-      `+% -% *%`. Today both wrap; checked overflow only via `--overflow-check`.
+- [x] **Faithful overflow semantics** — checked `+ - *` assert no overflow
+      (Zig's Debug/ReleaseSafe panic); wrapping `+% -% *%` keep two's-complement
+      wraparound (regression: `overflow_fail`, `overflow_wrap_pass`). Fires
+      independently of `--overflow-check`.
 - [ ] `unreachable` / `@panic` → `assert(false)`
 - [ ] Floats `f16` / `f32` / `f64` (IEEE → free `--nan-check`) — low priority for
       the byte-oriented Bun target

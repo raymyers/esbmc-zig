@@ -1179,6 +1179,16 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     {
       exprt result(a->second, common);
       result.copy_to_operands(lhs, rhs);
+      // Zig's `+ - *` panic on overflow (Debug/ReleaseSafe); assert no overflow.
+      // The wrapping `+% -% *%` forms keep two's-complement wraparound.
+      if (op == "+" || op == "-" || op == "*")
+      {
+        exprt ovf(
+          op == "+" ? "overflow-+" : op == "-" ? "overflow--" : "overflow-*",
+          bool_type());
+        ovf.copy_to_operands(lhs, rhs);
+        pending_asserts_.push_back(not_exprt(ovf));
+      }
       return result;
     }
 

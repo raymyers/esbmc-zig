@@ -1,0 +1,4 @@
+CORE
+main.zig
+--function add --no-unwinding-assertions
+^VERIFICATION SUCCESSFUL$
