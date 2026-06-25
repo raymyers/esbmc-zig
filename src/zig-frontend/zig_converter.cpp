@@ -1719,6 +1719,77 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       return result;
     }
 
+    if (callee == "allocSentinel" || has_suffix(callee, ".allocSentinel"))
+    {
+      if (
+        args.size() != 3 || args[0].at("kind") != "ident" ||
+        args[2].at("kind") != "int")
+        throw std::runtime_error(
+          "allocSentinel expects a type, length, and integer sentinel");
+
+      const typet elem = zig_type(args[0].at("name").get<std::string>());
+      const typet ptr_t = pointer_typet(elem);
+      const std::string sentinel =
+        std::to_string(args[2].at("value").get<long>());
+      const typet slice_t = sentinel_slice_type(elem, sentinel);
+      const typet result_t = error_union_type(slice_t);
+      exprt len = coerce(convert_expr(args[1]), size_type());
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__allocsent" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      exprt alloc_len(exprt::plus, size_type());
+      alloc_len.copy_to_operands(len, from_integer(BigInt(1), size_type()));
+
+      exprt bytes(exprt::mult, size_type());
+      bytes.copy_to_operands(
+        alloc_len, from_integer(byte_size(elem), size_type()));
+      code_function_callt malloc_call;
+      malloc_call.lhs() = ptr;
+      malloc_call.function() = symbol_expr(malloc_symbol());
+      malloc_call.arguments().push_back(coerce(bytes, size_type()));
+      malloc_call.location() = loc(e);
+      pending_stmts_.push_back(malloc_call);
+
+      exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+      exprt non_empty = binary_relation_exprt(
+        alloc_len, "notequal", from_integer(BigInt(0), size_type()));
+
+      code_blockt sentinel_block;
+      exprt sentinel_addr(exprt::plus, ptr_t);
+      sentinel_addr.copy_to_operands(ptr, coerce(len, index_type()));
+      sentinel_block.copy_to_operands(code_assignt(
+        dereference_exprt(sentinel_addr, ptr_t),
+        coerce(convert_expr(args[2], &elem), elem)));
+
+      code_ifthenelset sentinel_if;
+      sentinel_if.cond() = and_exprt(non_empty, not_exprt(null_ptr));
+      sentinel_if.then_case() = sentinel_block;
+      sentinel_if.location() = loc(e);
+      pending_stmts_.push_back(sentinel_if);
+
+      struct_exprt slice(slice_t);
+      slice.operands().push_back(ptr);
+      slice.operands().push_back(len);
+
+      struct_exprt result(result_t);
+      result.operands().push_back(and_exprt(non_empty, null_ptr));
+      result.operands().push_back(slice);
+      return result;
+    }
+
     if (callee == "dupe" || has_suffix(callee, ".dupe"))
     {
       if (args.size() != 2 || args[0].at("kind") != "ident")

@@ -130,7 +130,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       use-after-free, double-free, bounds, and leak checks for allocator-backed
       slices/pointers. Sentinel slices `[:S]T` get an extra backed slot at
       `s[s.len]` (regression: `sentinel_slice_pass`,
-      `sentinel_slice_oob_fail`).
+      `sentinel_slice_oob_fail`). `allocator.allocSentinel(T, n, S)` returns a
+      heap-backed sentinel slice with an initialized sentinel slot (regression:
+      `allocator_alloc_sentinel_pass`,
+      `allocator_alloc_sentinel_oob_fail`).
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
