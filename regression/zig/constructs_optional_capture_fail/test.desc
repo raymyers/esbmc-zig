@@ -1,0 +1,4 @@
+CORE
+main.zig
+--function run --no-unwinding-assertions
+^VERIFICATION FAILED$

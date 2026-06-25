@@ -423,6 +423,13 @@ const Dumper = struct {
         if (tree.fullIf(node)) |iff| {
             try d.w("{\"kind\":\"if\",\"cond\":");
             try d.emitExpr(iff.ast.cond_expr);
+            try d.w(",\"capture\":");
+            if (iff.payload_token) |payload_token| {
+                const ident = payload_token + @intFromBool(tree.tokenTag(payload_token) == .asterisk);
+                try d.wJsonStr(tree.tokenSlice(ident));
+            } else {
+                try d.w("null");
+            }
             try d.w(",\"then\":");
             try d.emitStmtOrBlock(iff.ast.then_expr);
             try d.w(",\"else\":");

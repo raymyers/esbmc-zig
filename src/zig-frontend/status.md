@@ -26,6 +26,8 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
 
 **Types**
 - [x] `iN` / `uN` (any width), `usize` / `isize`, `bool`, `void`
+- [x] Opaque `std.mem.Allocator` value type for allocator method lowering
+      (regression: `constructs_owned_optional_pass`)
 - [ ] `comptime_int` proper coercion (currently defaults to C `int`)
 - [ ] `f16` / `f32` / `f64` floats *(Milestone 5)*
 
@@ -69,6 +71,9 @@ Legend: `[x]` done & test-covered · `[~]` implemented, not yet test-covered ·
       → free pointer-safety (regression: `pointer_pass`, `pointer_write`)
 - [x] Structs — named type decl, struct literal `Name{ .f = v }`, field
       read + write (regression: `struct_pass`, `struct_write`)
+- [x] Expected-type anonymous struct literals `.{ .f = v }`, static
+      zero-initializer method calls such as `Owned.init()`, and resulting field
+      reads (regression: `constructs_owned_optional_pass`)
 - [x] Array index widened to a full-width index type — fixes the length
       `& 0xFF` truncation that made `[256]` byte-indexed lookup tables report
       every access out of bounds (regression: `array_lookup256`,
@@ -162,7 +167,9 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [x] **Optionals `?T`, `.?`, `orelse`, `null`** — modelled as
       `{ bool has; T val; }`; `.?` asserts `has` (null-unwrap safety); a plain
       `T` wraps to a present optional (regression: `optional_pass`,
-      `optional_unwrap_fail`). *(`if (o) |x|` capture not yet.)*
+      `optional_unwrap_fail`). `if (o) |x|` value capture binds `x` to the
+      optional payload in the then branch (regression:
+      `constructs_owned_optional_pass`, `constructs_optional_capture_fail`).
 - [x] **Enums** — `enum { a, b, c }` as a tagged uint with named values; `.tag`
       literals, comparison, and `switch` dispatch; enum parameters are assumed
       in-range (regression: `enum_pass`, `enum_nonexhaustive_fail`). Switch case

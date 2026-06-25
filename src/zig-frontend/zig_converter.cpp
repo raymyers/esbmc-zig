@@ -50,6 +50,12 @@ static std::string type_cache_key(const typet &type)
   return type.id_string() + ":" + type.get("width").as_string();
 }
 
+static std::string callee_prefix(const std::string &callee)
+{
+  const size_t dot = callee.rfind('.');
+  return dot == std::string::npos ? std::string() : callee.substr(0, dot);
+}
+
 static void add_global_static_variable(
   contextt &ctx,
   const typet &type,
@@ -82,6 +88,8 @@ typet zig_converter::zig_type(const std::string &name) const
     return bool_type();
   if (name == "void")
     return empty_typet();
+  if (name == "std.mem.Allocator")
+    return unsignedbv_typet(config.ansi_c.pointer_width());
   // A `comptime T: type` parameter: generic functions need monomorphization,
   // which the nondet harness cannot do (it would have to pick a concrete type).
   if (name == "type")
@@ -169,8 +177,8 @@ typet zig_converter::zig_type(const std::string &name) const
 
 bool zig_converter::is_slice(const typet &t)
 {
-  return t.is_struct() && to_struct_type(t).get("tag").as_string().rfind(
-                            "zig_slice", 0) == 0;
+  return t.is_struct() &&
+         to_struct_type(t).get("tag").as_string().rfind("zig_slice", 0) == 0;
 }
 
 bool zig_converter::is_sentinel_slice(const typet &t)
@@ -361,9 +369,8 @@ typet zig_converter::sentinel_slice_type(
   if (sentinel.empty())
     throw std::runtime_error("sentinel slice expects a sentinel value");
 
-  const std::string key =
-    "sentinel_" + sentinel + "_" + elem.id_string() + ":" +
-    elem.get("width").as_string();
+  const std::string key = "sentinel_" + sentinel + "_" + elem.id_string() +
+                          ":" + elem.get("width").as_string();
   auto it = slice_types_.find(key);
   if (it != slice_types_.end())
     return it->second;
@@ -474,7 +481,8 @@ exprt zig_converter::to_bool(const exprt &e) const
 {
   if (e.type().is_bool())
     return e;
-  return binary_relation_exprt(e, "notequal", from_integer(BigInt(0), e.type()));
+  return binary_relation_exprt(
+    e, "notequal", from_integer(BigInt(0), e.type()));
 }
 
 void zig_converter::convert()
@@ -701,7 +709,8 @@ void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
       return;
     }
     exprt target = convert_expr(stmt.at("target"));
-    exprt value = coerce(convert_expr(stmt.at("value"), &target.type()), target.type());
+    exprt value =
+      coerce(convert_expr(stmt.at("value"), &target.type()), target.type());
     code_assignt assign(target, value);
     assign.location() = loc(stmt);
     block.move_to_operands(assign);
@@ -721,9 +730,74 @@ void zig_converter::convert_stmt_impl(const json &stmt, code_blockt &block)
 
   if (kind == "if")
   {
-    exprt cond = to_bool(convert_expr(stmt.at("cond")));
+    exprt cond;
     code_blockt then_block;
-    convert_block(stmt.at("then"), then_block);
+
+    const bool has_capture =
+      stmt.contains("capture") && !stmt.at("capture").is_null();
+    if (has_capture)
+    {
+      exprt opt = convert_expr(stmt.at("cond"));
+      if (!is_optional(opt.type()))
+        throw std::runtime_error("optional capture on a non-optional");
+
+      const struct_typet &st = to_struct_type(opt.type());
+      const typet vt = st.get_component("val").type();
+
+      symbolt tmp;
+      tmp.mode = "C";
+      tmp.id = "zig:@F@" + cur_fn + "@__ifopt" + std::to_string(tmp_counter++);
+      tmp.name = tmp.id;
+      tmp.set_type(opt.type());
+      tmp.lvalue = true;
+      tmp.file_local = true;
+      tmp.static_lifetime = false;
+      tmp.location = loc(stmt);
+      tmp.module = filename;
+      const symbolt *tmp_sym = context.move_symbol_to_context(tmp);
+      exprt tmp_expr = symbol_expr(*tmp_sym);
+      block.copy_to_operands(code_declt(tmp_expr));
+      block.copy_to_operands(code_assignt(tmp_expr, opt));
+
+      const std::string cap = stmt.at("capture").get<std::string>();
+      symbolt cap_sym;
+      cap_sym.mode = "C";
+      cap_sym.id =
+        "zig:@F@" + cur_fn + "@" + cap + "$" + std::to_string(tmp_counter++);
+      cap_sym.name = cap;
+      cap_sym.set_type(vt);
+      cap_sym.lvalue = true;
+      cap_sym.file_local = true;
+      cap_sym.static_lifetime = false;
+      cap_sym.location = loc(stmt);
+      cap_sym.module = filename;
+      const symbolt *cap_added = context.move_symbol_to_context(cap_sym);
+      exprt cap_expr = symbol_expr(*cap_added);
+
+      code_declt cap_decl(cap_expr);
+      cap_decl.location() = loc(stmt);
+      then_block.move_to_operands(cap_decl);
+      code_assignt cap_assign(cap_expr, member_exprt(tmp_expr, "val", vt));
+      cap_assign.location() = loc(stmt);
+      then_block.move_to_operands(cap_assign);
+
+      const symbolt *shadowed = nullptr;
+      if (auto it = scope.find(cap); it != scope.end())
+        shadowed = it->second;
+      scope[cap] = cap_added;
+      convert_block(stmt.at("then"), then_block);
+      if (shadowed)
+        scope[cap] = shadowed;
+      else
+        scope.erase(cap);
+
+      cond = member_exprt(tmp_expr, "has", bool_type());
+    }
+    else
+    {
+      cond = to_bool(convert_expr(stmt.at("cond")));
+      convert_block(stmt.at("then"), then_block);
+    }
 
     code_ifthenelset ite;
     ite.cond() = cond;
@@ -827,10 +901,12 @@ void zig_converter::convert_for(const json &stmt, code_blockt &block)
   const locationt l = loc(stmt);
   const json &input = inputs[0];
 
-  auto make_local = [&](const std::string &base, const typet &t) {
+  auto make_local = [&](const std::string &base, const typet &t)
+  {
     symbolt s;
     s.mode = "C";
-    s.id = "zig:@F@" + cur_fn + "@" + base + "$" + std::to_string(tmp_counter++);
+    s.id =
+      "zig:@F@" + cur_fn + "@" + base + "$" + std::to_string(tmp_counter++);
     s.name = base;
     s.set_type(t);
     s.lvalue = true;
@@ -957,7 +1033,8 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
   // `__sw` matches one prong's value list. Case values take the scrutinee's
   // type as their expected type so enum literals (`.tag`) resolve.
   const typet swt = swe.type();
-  auto match = [&](const json &values) {
+  auto match = [&](const json &values)
+  {
     exprt result;
     result.make_nil();
     for (const json &item : values)
@@ -966,9 +1043,13 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
       if (item.contains("range"))
         m = and_exprt(
           binary_relation_exprt(
-            swe, ">=", coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
+            swe,
+            ">=",
+            coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
           binary_relation_exprt(
-            swe, "<=", coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
+            swe,
+            "<=",
+            coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
       else
         m = equality_exprt(
           swe, coerce(convert_expr(item.at("value"), &swt), swt));
@@ -1018,21 +1099,23 @@ void zig_converter::convert_switch(const json &stmt, code_blockt &block)
   block.move_to_operands(chain);
 }
 
-exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected)
+exprt zig_converter::convert_switch_expr(
+  const json &stmt,
+  const typet *expected)
 {
   const locationt l = loc(stmt);
   const json &cases = stmt.at("cases");
 
   // The value of an expression prong `=> expr` is the single expression
   // statement of its emitted body.
-  auto prong_value = [](const json &c) -> const json & {
-    return c.at("body").at(0).at("value");
-  };
+  auto prong_value = [](const json &c) -> const json &
+  { return c.at("body").at(0).at("value"); };
 
   // Scrutinee temp.
   exprt cond = convert_expr(stmt.at("cond"));
   const typet swt = cond.type();
-  auto mk = [&](const std::string &base, const typet &t) {
+  auto mk = [&](const std::string &base, const typet &t)
+  {
     symbolt s;
     s.mode = "C";
     s.id = "zig:@F@" + cur_fn + "@" + base + std::to_string(tmp_counter++);
@@ -1049,11 +1132,13 @@ exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected
   pending_stmts_.push_back(code_assignt(swe, cond));
 
   // Result type: the declared/return type if known, else the first prong's.
-  typet rt = expected ? *expected : convert_expr(prong_value(cases.at(0))).type();
+  typet rt =
+    expected ? *expected : convert_expr(prong_value(cases.at(0))).type();
   exprt re = symbol_expr(*mk("__swr", rt));
   pending_stmts_.push_back(code_declt(re));
 
-  auto match = [&](const json &values) {
+  auto match = [&](const json &values)
+  {
     exprt result;
     result.make_nil();
     for (const json &item : values)
@@ -1062,11 +1147,16 @@ exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected
       if (item.contains("range"))
         m = and_exprt(
           binary_relation_exprt(
-            swe, ">=", coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
+            swe,
+            ">=",
+            coerce(convert_expr(item.at("range").at("low"), &swt), swt)),
           binary_relation_exprt(
-            swe, "<=", coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
+            swe,
+            "<=",
+            coerce(convert_expr(item.at("range").at("high"), &swt), swt)));
       else
-        m = equality_exprt(swe, coerce(convert_expr(item.at("value"), &swt), swt));
+        m = equality_exprt(
+          swe, coerce(convert_expr(item.at("value"), &swt), swt));
       result = result.is_nil() ? m : exprt(or_exprt(result, m));
     }
     return result;
@@ -1086,7 +1176,8 @@ exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected
   {
     code_blockt def;
     if (else_case)
-      def.copy_to_operands(code_assignt(re, coerce(convert_expr(prong_value(*else_case), &rt), rt)));
+      def.copy_to_operands(code_assignt(
+        re, coerce(convert_expr(prong_value(*else_case), &rt), rt)));
     else
     {
       code_assertt a(gen_boolean(false));
@@ -1098,7 +1189,8 @@ exprt zig_converter::convert_switch_expr(const json &stmt, const typet *expected
   for (auto it = prongs.rbegin(); it != prongs.rend(); ++it)
   {
     code_blockt body;
-    body.copy_to_operands(code_assignt(re, coerce(convert_expr(prong_value(**it), &rt), rt)));
+    body.copy_to_operands(
+      code_assignt(re, coerce(convert_expr(prong_value(**it), &rt), rt)));
     code_ifthenelset ite;
     ite.cond() = match((*it)->at("values"));
     ite.then_case() = body;
@@ -1148,7 +1240,8 @@ void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
       emit_free(block, arg, loc(call));
       return;
     }
-    throw std::runtime_error("free/destroy expects a pointer or slice argument");
+    throw std::runtime_error(
+      "free/destroy expects a pointer or slice argument");
   }
 
   auto it = functions.find(callee);
@@ -1161,7 +1254,8 @@ void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
   const auto &params = ft.arguments();
   for (size_t i = 0; i < args.size(); ++i)
   {
-    exprt a = convert_expr(args[i]);
+    exprt a = i < params.size() ? convert_expr(args[i], &params[i].type())
+                                : convert_expr(args[i]);
     if (i < params.size())
       a = coerce(a, params[i].type());
     fcall.arguments().push_back(a);
@@ -1176,9 +1270,10 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
   if (kind == "int")
   {
-    typet t = (expected && (expected->is_signedbv() || expected->is_unsignedbv()))
-                ? *expected
-                : typet(int_type());
+    typet t =
+      (expected && (expected->is_signedbv() || expected->is_unsignedbv()))
+        ? *expected
+        : typet(int_type());
     return from_integer(BigInt(e.at("value").get<long>()), t);
   }
 
@@ -1191,9 +1286,9 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
   if (kind == "enum_lit")
   {
     if (!expected || !is_enum(*expected))
-      throw std::runtime_error("enum literal `." +
-                               e.value("name", std::string()) +
-                               "` requires a known enum type");
+      throw std::runtime_error(
+        "enum literal `." + e.value("name", std::string()) +
+        "` requires a known enum type");
     const std::string ename = expected->get("tag").as_string().substr(5);
     const std::string lit = e.at("name").get<std::string>();
     auto vit = enum_values[ename].find(lit);
@@ -1345,7 +1440,8 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       // permit reading the sentinel slot at i == s.len.
       exprt len = member_exprt(arr, "len", size_type());
       pending_asserts_.push_back(binary_relation_exprt(
-        coerce(idx, size_type()), is_sentinel_slice(arr.type()) ? "<=" : "<",
+        coerce(idx, size_type()),
+        is_sentinel_slice(arr.type()) ? "<=" : "<",
         len));
       // Lower s[i] to *(ptr + i): a bare index over a pointer (index2t) feeds a
       // zero-width bitvector to the solver once the index is a merged/symbolic
@@ -1456,19 +1552,29 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
   if (kind == "struct_lit")
   {
+    typet struct_type;
     if (e.at("type").is_null())
-      throw std::runtime_error("anonymous struct literal not yet supported");
-    const std::string tyname = e.at("type").get<std::string>();
-    auto it = struct_types.find(tyname);
-    if (it == struct_types.end())
-      throw std::runtime_error("unknown struct type: " + tyname);
-    const struct_typet &st = to_struct_type(it->second);
+    {
+      if (!expected || !expected->is_struct())
+        throw std::runtime_error(
+          "anonymous struct literal requires a known struct type");
+      struct_type = *expected;
+    }
+    else
+    {
+      const std::string tyname = e.at("type").get<std::string>();
+      auto it = struct_types.find(tyname);
+      if (it == struct_types.end())
+        throw std::runtime_error("unknown struct type: " + tyname);
+      struct_type = it->second;
+    }
+    const struct_typet &st = to_struct_type(struct_type);
 
     std::map<std::string, const json *> fvals;
     for (const json &f : e.at("fields"))
       fvals[f.at("name").get<std::string>()] = &f.at("value");
 
-    struct_exprt result(it->second);
+    struct_exprt result(struct_type);
     for (const auto &comp : st.components())
     {
       auto fv = fvals.find(comp.get_name().as_string());
@@ -1551,7 +1657,9 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       if (op == "+" || op == "-" || op == "*")
       {
         exprt ovf(
-          op == "+" ? "overflow-+" : op == "-" ? "overflow--" : "overflow-*",
+          op == "+"   ? "overflow-+"
+          : op == "-" ? "overflow--"
+                      : "overflow-*",
           bool_type());
         ovf.copy_to_operands(lhs, rhs);
         pending_asserts_.push_back(not_exprt(ovf));
@@ -1562,7 +1670,7 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     // Bitwise (same width, like arithmetic).
     if (op == "&" || op == "|" || op == "^")
     {
-      irep_idt id = op == "&" ? exprt::i_bitand
+      irep_idt id = op == "&"   ? exprt::i_bitand
                     : op == "|" ? exprt::i_bitor
                                 : exprt::i_bitxor;
       exprt result(id, common);
@@ -1574,10 +1682,9 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     // (Zig), arithmetic on signed.
     if (op == "<<" || op == ">>")
     {
-      irep_idt id = op == "<<"
-                      ? irep_idt("shl")
-                      : (common.is_unsignedbv() ? irep_idt("lshr")
-                                                : irep_idt("ashr"));
+      irep_idt id = op == "<<" ? irep_idt("shl")
+                               : (common.is_unsignedbv() ? irep_idt("lshr")
+                                                         : irep_idt("ashr"));
       exprt result(id, common);
       result.copy_to_operands(lhs, rhs);
       return result;
@@ -1609,8 +1716,9 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       return coerce(convert_expr(args[1], &t), t);
     }
     // @intCast(x)/@truncate(x): cast to the expected type.
-    if ((name == "@intCast" || name == "@truncate") && args.size() == 1 &&
-        expected != nullptr)
+    if (
+      (name == "@intCast" || name == "@truncate") && args.size() == 1 &&
+      expected != nullptr)
       return coerce(convert_expr(args[0]), *expected);
     // Bit-manipulation builtins.
     if (name == "@popCount" && args.size() == 1)
@@ -1677,6 +1785,16 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       result.operands().push_back(equality_exprt(ptr, gen_zero(ptr_t)));
       result.operands().push_back(ptr);
       return result;
+    }
+
+    if (callee == "init" || has_suffix(callee, ".init"))
+    {
+      if (!args.empty())
+        throw std::runtime_error("struct init expects no arguments");
+
+      auto st = struct_types.find(callee_prefix(callee));
+      if (st != struct_types.end())
+        return gen_zero(st->second);
     }
 
     if (callee == "alloc" || has_suffix(callee, ".alloc"))
@@ -2012,7 +2130,8 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     const auto &params = ft.arguments();
     for (size_t i = 0; i < args.size(); ++i)
     {
-      exprt a = convert_expr(args[i]);
+      exprt a = i < params.size() ? convert_expr(args[i], &params[i].type())
+                                  : convert_expr(args[i]);
       if (i < params.size())
         a = coerce(a, params[i].type());
       fcall.arguments().push_back(a);
@@ -2054,7 +2173,8 @@ void zig_converter::build_harness()
 
   // Declare a nondeterministic local for each parameter (an undeclared-value
   // local is explored over all values by symex) and pass them to the entry.
-  auto make_local = [&](const typet &t) {
+  auto make_local = [&](const typet &t)
+  {
     symbolt s;
     s.mode = "C";
     s.id = "zig::harness::v" + std::to_string(tmp_counter++);
@@ -2108,8 +2228,8 @@ void zig_converter::build_harness()
 
       exprt empty =
         equality_exprt(alloc_len, from_integer(BigInt(0), size_type()));
-      exprt non_null = binary_relation_exprt(
-        symbol_expr(*ptr), "notequal", gen_zero(ptr_t));
+      exprt non_null =
+        binary_relation_exprt(symbol_expr(*ptr), "notequal", gen_zero(ptr_t));
       main_body.copy_to_operands(code_assumet(or_exprt(empty, non_null)));
 
       if (is_sentinel_slice(arg.type()))
@@ -2119,8 +2239,8 @@ void zig_converter::build_harness()
           symbol_expr(*ptr), coerce(symbol_expr(*len), index_type()));
         exprt sentinel_value = from_integer(
           string2integer(arg.type().get("#sentinel").as_string()), elem);
-        main_body.copy_to_operands(
-          code_assignt(dereference_exprt(sentinel_addr, ptr_t), sentinel_value));
+        main_body.copy_to_operands(code_assignt(
+          dereference_exprt(sentinel_addr, ptr_t), sentinel_value));
       }
 
       main_body.copy_to_operands(code_assignt(
