@@ -204,6 +204,16 @@ Phase 2c implements single-object allocation:
 - The same OOM caveats as `alloc` apply. `destroy(slice)` is rejected because
   Zig's API expects a pointer, not a slice.
 
+Phase 2d implements slice reallocation:
+
+- Recognise expression-position callees named `realloc` or ending in `.realloc`.
+- Require `realloc(slice, n)`; infer `T` from the slice pointer member.
+- Lower to `realloc(slice.ptr, n * sizeof(T))`, then return the existing
+  error-union model around a new slice `{ .ptr = p, .len = n }`. A null pointer
+  for non-zero `n` becomes an allocation error.
+- The core realloc model owns old-pointer invalidation and preserved-data
+  copying semantics.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -256,5 +266,9 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_create_destroy_pass` / `allocator_create_destroy_uaf_fail` —
   `allocator.create(T)` returns an error-union pointer backed by `malloc`, and
   `allocator.destroy(ptr)` routes to the shared heap deallocation checks.
+- `allocator_realloc_pass` / `allocator_realloc_old_uaf_fail` —
+  `allocator.realloc(slice, n)` returns an error-union slice backed by
+  `realloc`; old-slice use after successful reallocation is reported by core
+  checks.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

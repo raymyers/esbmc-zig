@@ -221,6 +221,37 @@ const symbolt &zig_converter::free_symbol() const
   return *sym;
 }
 
+const symbolt &zig_converter::realloc_symbol() const
+{
+  const symbolt *sym = context.find_symbol("c:@F@realloc");
+  if (sym)
+    return *sym;
+
+  code_typet realloc_type;
+  realloc_type.return_type() = pointer_typet(empty_typet());
+  code_typet::argumentt ptr_arg;
+  ptr_arg.type() = pointer_typet(empty_typet());
+  ptr_arg.cmt_base_name("ptr");
+  realloc_type.arguments().push_back(ptr_arg);
+  code_typet::argumentt size_arg;
+  size_arg.type() = size_type();
+  size_arg.cmt_base_name("size");
+  realloc_type.arguments().push_back(size_arg);
+
+  symbolt realloc_sym;
+  realloc_sym.mode = "C";
+  realloc_sym.id = "c:@F@realloc";
+  realloc_sym.name = "realloc";
+  realloc_sym.set_type(realloc_type);
+  realloc_sym.is_extern = true;
+  realloc_sym.lvalue = true;
+  realloc_sym.file_local = false;
+  realloc_sym.static_lifetime = true;
+
+  sym = context.move_symbol_to_context(realloc_sym);
+  return *sym;
+}
+
 void zig_converter::emit_malloc(
   code_blockt &block,
   const exprt &lhs,
@@ -1601,6 +1632,60 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       pending_stmts_.push_back(malloc_call);
 
       struct_exprt slice(slice_t);
+      slice.operands().push_back(ptr);
+      slice.operands().push_back(len);
+
+      exprt non_empty = binary_relation_exprt(
+        len, "notequal", from_integer(BigInt(0), size_type()));
+      exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+      struct_exprt result(result_t);
+      result.operands().push_back(and_exprt(non_empty, null_ptr));
+      result.operands().push_back(slice);
+      return result;
+    }
+
+    if (callee == "realloc" || has_suffix(callee, ".realloc"))
+    {
+      if (args.size() != 2)
+        throw std::runtime_error("realloc expects a slice and a length");
+
+      exprt old_slice = convert_expr(args[0]);
+      if (!is_slice(old_slice.type()))
+        throw std::runtime_error("realloc expects a slice argument");
+
+      const struct_typet &st = to_struct_type(old_slice.type());
+      const typet ptr_t = st.get_component("ptr").type();
+      const typet elem = ptr_t.subtype();
+      const typet result_t = error_union_type(old_slice.type());
+      exprt len = coerce(convert_expr(args[1]), size_type());
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__realloc" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      exprt bytes(exprt::mult, size_type());
+      bytes.copy_to_operands(len, from_integer(byte_size(elem), size_type()));
+      code_function_callt realloc_call;
+      realloc_call.lhs() = ptr;
+      realloc_call.function() = symbol_expr(realloc_symbol());
+      realloc_call.arguments().push_back(coerce(
+        member_exprt(old_slice, "ptr", ptr_t), pointer_typet(empty_typet())));
+      realloc_call.arguments().push_back(coerce(bytes, size_type()));
+      realloc_call.location() = loc(e);
+      pending_stmts_.push_back(realloc_call);
+
+      struct_exprt slice(old_slice.type());
       slice.operands().push_back(ptr);
       slice.operands().push_back(len);
 

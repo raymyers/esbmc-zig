@@ -73,6 +73,7 @@ private:
   BigInt byte_size(const typet &type) const;
   const symbolt &malloc_symbol() const;
   const symbolt &free_symbol() const;
+  const symbolt &realloc_symbol() const;
   void emit_malloc(
     code_blockt &block,
     const exprt &lhs,
