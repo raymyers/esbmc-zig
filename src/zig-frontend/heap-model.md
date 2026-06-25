@@ -227,7 +227,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
 ## Regression coverage
 
 - `slice_symlen_pass` / `_fail` — a property over a symbolic-length slice param.
-- `allocator_free_pass` / `allocator_free_uaf_fail` — allocator free syntax
-  routed to the shared heap model; use-after-free is reported by core checks.
+- `allocator_free_pass` / `allocator_free_uaf_fail` /
+  `allocator_free_double_fail` — allocator free syntax routed to the shared
+  heap model; use-after-free and double-free are reported by core checks.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

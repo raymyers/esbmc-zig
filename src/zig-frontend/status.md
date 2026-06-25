@@ -112,9 +112,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
 - [~] Zig allocators on ESBMC's shared core heap model
       (`symex_malloc`/`code_free`): `allocator.free(slice)` now lowers to
       `free(slice.ptr)` (regression: `allocator_free_pass`,
-      `allocator_free_uaf_fail`), giving use-after-free checks for
-      heap-backed slice parameters. `alloc`/`create`/`destroy`/`realloc`,
-      sentinel slices, double-free/leak-specific tests remain.
+      `allocator_free_uaf_fail`, `allocator_free_double_fail`), giving
+      use-after-free and double-free checks for heap-backed slice parameters.
+      `alloc`/`create`/`destroy`/`realloc`, sentinel slices, and leak-specific
+      tests remain.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
