@@ -184,6 +184,17 @@ Phase 2a implements the first allocator method:
   This is enough to route use-after-free and double-free checks through the
   shared core heap model for heap-backed slices.
 
+Phase 2b implements the first allocation method:
+
+- Recognise expression-position callees named `alloc` or ending in `.alloc`.
+- Require `alloc(T, n)` with a named scalar/aggregate type and a length.
+- Lower to `malloc(n * sizeof(T))`, then return the existing error-union model
+  around a slice `{ .ptr = p, .len = n }`. A null pointer for non-zero `n`
+  becomes an allocation error; zero-length allocation may return a null pointer
+  without becoming an error.
+- The allocator receiver, alignment, exact error identity, and allocator vtable
+  remain unmodelled.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -230,5 +241,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_free_pass` / `allocator_free_uaf_fail` /
   `allocator_free_double_fail` — allocator free syntax routed to the shared
   heap model; use-after-free and double-free are reported by core checks.
+- `allocator_alloc_pass` / `allocator_alloc_oob_fail` — `allocator.alloc(T, n)`
+  returns an error-union slice backed by `malloc`; the allocated slice keeps
+  Zig length checks and can be freed with the `free` lowering.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

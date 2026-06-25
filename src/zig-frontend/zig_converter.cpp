@@ -1521,6 +1521,56 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
   if (kind == "call")
   {
     const std::string callee = e.at("callee").get<std::string>();
+    const json &args = e.at("args");
+
+    if (callee == "alloc" || has_suffix(callee, ".alloc"))
+    {
+      if (args.size() != 2 || args[0].at("kind") != "ident")
+        throw std::runtime_error("alloc expects a type and a length");
+
+      const typet elem = zig_type(args[0].at("name").get<std::string>());
+      const typet ptr_t = pointer_typet(elem);
+      const typet slice_t = slice_type(elem);
+      const typet result_t = error_union_type(slice_t);
+      exprt len = coerce(convert_expr(args[1]), size_type());
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__alloc" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      exprt bytes(exprt::mult, size_type());
+      bytes.copy_to_operands(len, from_integer(byte_size(elem), size_type()));
+      code_function_callt malloc_call;
+      malloc_call.lhs() = ptr;
+      malloc_call.function() = symbol_expr(malloc_symbol());
+      malloc_call.arguments().push_back(coerce(bytes, size_type()));
+      malloc_call.location() = loc(e);
+      pending_stmts_.push_back(malloc_call);
+
+      struct_exprt slice(slice_t);
+      slice.operands().push_back(ptr);
+      slice.operands().push_back(len);
+
+      exprt non_empty = binary_relation_exprt(
+        len, "notequal", from_integer(BigInt(0), size_type()));
+      exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+      struct_exprt result(result_t);
+      result.operands().push_back(and_exprt(non_empty, null_ptr));
+      result.operands().push_back(slice);
+      return result;
+    }
+
     auto it = functions.find(callee);
     if (it == functions.end())
       throw std::runtime_error("call to unknown function: " + callee);
@@ -1529,7 +1579,6 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     fcall.function() = symbol_expr(*it->second);
     fcall.type() = ft.return_type();
     const auto &params = ft.arguments();
-    const json &args = e.at("args");
     for (size_t i = 0; i < args.size(); ++i)
     {
       exprt a = convert_expr(args[i]);
