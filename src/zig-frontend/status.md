@@ -133,7 +133,10 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       `sentinel_slice_oob_fail`). `allocator.allocSentinel(T, n, S)` returns a
       heap-backed sentinel slice with an initialized sentinel slot (regression:
       `allocator_alloc_sentinel_pass`,
-      `allocator_alloc_sentinel_oob_fail`).
+      `allocator_alloc_sentinel_oob_fail`). `allocator.dupeZ(T, src)` returns
+      an independent heap-backed `[:0]T` slice with initialized sentinel
+      semantics; payload copying is not modelled yet (regression:
+      `allocator_dupez_pass`, `allocator_dupez_oob_fail`).
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

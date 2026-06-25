@@ -41,6 +41,15 @@ static bool has_suffix(const std::string &s, const std::string &suffix)
          s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+static std::string type_cache_key(const typet &type)
+{
+  if (type.is_struct())
+    return type.get("tag").as_string();
+  if (type.is_pointer())
+    return "ptr:" + type_cache_key(type.subtype());
+  return type.id_string() + ":" + type.get("width").as_string();
+}
+
 static void add_global_static_variable(
   contextt &ctx,
   const typet &type,
@@ -417,8 +426,7 @@ bool zig_converter::is_enum(const typet &t)
 
 typet zig_converter::error_union_type(const typet &elem) const
 {
-  const std::string key =
-    elem.id_string() + ":" + elem.get("width").as_string();
+  const std::string key = type_cache_key(elem);
   auto it = error_union_types_.find(key);
   if (it != error_union_types_.end())
     return it->second;
@@ -1786,6 +1794,80 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
 
       struct_exprt result(result_t);
       result.operands().push_back(and_exprt(non_empty, null_ptr));
+      result.operands().push_back(slice);
+      return result;
+    }
+
+    if (callee == "dupeZ" || has_suffix(callee, ".dupeZ"))
+    {
+      if (args.size() != 2 || args[0].at("kind") != "ident")
+        throw std::runtime_error("dupeZ expects a type and a slice");
+
+      const typet elem = zig_type(args[0].at("name").get<std::string>());
+      exprt src = convert_expr(args[1]);
+      if (!is_slice(src.type()))
+        throw std::runtime_error("dupeZ expects a slice argument");
+
+      const typet ptr_t = pointer_typet(elem);
+      const typet src_slice_t = slice_type(elem);
+      if (src.type() != src_slice_t)
+        throw std::runtime_error("dupeZ type does not match source slice");
+
+      const typet slice_t = sentinel_slice_type(elem, "0");
+      const typet result_t = error_union_type(slice_t);
+      exprt len = member_exprt(src, "len", size_type());
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__dupez" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      exprt alloc_len(exprt::plus, size_type());
+      alloc_len.copy_to_operands(len, from_integer(BigInt(1), size_type()));
+
+      exprt alloc_bytes(exprt::mult, size_type());
+      alloc_bytes.copy_to_operands(
+        alloc_len, from_integer(byte_size(elem), size_type()));
+      code_function_callt malloc_call;
+      malloc_call.lhs() = ptr;
+      malloc_call.function() = symbol_expr(malloc_symbol());
+      malloc_call.arguments().push_back(coerce(alloc_bytes, size_type()));
+      malloc_call.location() = loc(e);
+      pending_stmts_.push_back(malloc_call);
+
+      exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+
+      exprt alloc_non_empty = binary_relation_exprt(
+        alloc_len, "notequal", from_integer(BigInt(0), size_type()));
+      code_blockt sentinel_block;
+      exprt sentinel_addr(exprt::plus, ptr_t);
+      sentinel_addr.copy_to_operands(ptr, coerce(len, index_type()));
+      sentinel_block.copy_to_operands(code_assignt(
+        dereference_exprt(sentinel_addr, ptr_t),
+        from_integer(BigInt(0), elem)));
+
+      code_ifthenelset sentinel_if;
+      sentinel_if.cond() = and_exprt(alloc_non_empty, not_exprt(null_ptr));
+      sentinel_if.then_case() = sentinel_block;
+      sentinel_if.location() = loc(e);
+      pending_stmts_.push_back(sentinel_if);
+
+      struct_exprt slice(slice_t);
+      slice.operands().push_back(ptr);
+      slice.operands().push_back(len);
+
+      struct_exprt result(result_t);
+      result.operands().push_back(and_exprt(alloc_non_empty, null_ptr));
       result.operands().push_back(slice);
       return result;
     }

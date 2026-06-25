@@ -61,6 +61,7 @@ vtable. We recognise the method calls by name + arg shape (the same tactic as
 | `a.realloc(slice, n)` | `realloc(slice.ptr, n*sizeof(T))` + new len |
 | `a.dupe(T, src)` | `alloc` + element copy loop |
 | `a.allocSentinel(T, n, S)` → `![:S]T` | `p = malloc((n+1)*sizeof(T))`; `p[n] = S`; null → `error.OutOfMemory` |
+| `a.dupeZ(T, src)` → `![:0]T` | `p = malloc((src.len+1)*sizeof(T))`; `p[src.len] = 0` |
 
 The error-union wrapping reuses the existing `E!T` model (`zig_erru`). Whether
 allocation may fail is a knob: default **may fail** (covers the `error.OutOfMemory`
@@ -232,6 +233,10 @@ sentinel slot. Access beyond that still fails the Zig bounds assertion.
 Allocator sentinel allocation follows the same ABI: `allocSentinel(T, n, S)`
 allocates one extra element, initializes the sentinel slot, and returns a
 `[:S]T` slice backed by the shared heap model.
+`dupeZ(T, src)` similarly returns a fresh `[:0]T` slice and initializes the
+zero sentinel slot. Payload copying is not modelled yet; this keeps the sentinel
+and bounds semantics usable without routing symbolic lengths through the C
+`memcpy` loop.
 
 ## Regression shape
 
@@ -300,5 +305,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_alloc_sentinel_pass` / `allocator_alloc_sentinel_oob_fail` —
   `allocator.allocSentinel(T, n, S)` returns a heap-backed sentinel slice with
   an initialized sentinel slot and bounds failures beyond it.
+- `allocator_dupez_pass` / `allocator_dupez_oob_fail` — `allocator.dupeZ(T,
+  src)` returns an independent heap-backed `[:0]T` slice with an initialized
+  zero sentinel slot.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.
