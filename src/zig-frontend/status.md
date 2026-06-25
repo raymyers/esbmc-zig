@@ -124,9 +124,11 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       (regression: `allocator_realloc_pass`,
       `allocator_realloc_old_uaf_fail`). `allocator.dupe(T, src)` returns an
       independent malloc-backed slice copy (regression: `allocator_dupe_pass`,
-      `allocator_dupe_independent_fail`). This gives use-after-free,
-      double-free, and bounds checks for allocator-backed slices/pointers.
-      Sentinel slices and leak-specific tests remain.
+      `allocator_dupe_independent_fail`). Leak regressions cover both
+      allocator-backed slices and single-object pointers (regression:
+      `allocator_alloc_leak_fail`, `allocator_create_leak_fail`). This gives
+      use-after-free, double-free, bounds, and leak checks for allocator-backed
+      slices/pointers. Sentinel slices remain.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

@@ -283,5 +283,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_dupe_pass` / `allocator_dupe_independent_fail` —
   `allocator.dupe(T, src)` returns an error-union slice backed by a fresh
   `malloc` object and guarded `memcpy` copy.
+- `allocator_alloc_leak_fail` / `allocator_create_leak_fail` —
+  allocator-backed slices and single-object pointers participate in ESBMC's
+  existing `--memory-leak-check` diagnostics.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

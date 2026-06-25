@@ -1,0 +1,4 @@
+CORE
+main.zig
+--memory-leak-check --force-malloc-success
+^VERIFICATION FAILED$
