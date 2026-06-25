@@ -5,6 +5,7 @@
 #include <util/config.h>
 #include <util/expr_util.h>
 #include <util/migrate.h>
+#include <util/mp_arith.h>
 #include <util/namespace.h>
 #include <util/std_types.h>
 #include <util/type_byte_size.h>
@@ -117,6 +118,8 @@ typet zig_converter::zig_type(const std::string &name) const
 
       if (n.empty()) // []T : slice (fat pointer)
         return slice_type(zig_type(elem));
+      if (n.size() > 1 && n[0] == ':') // [:S]T : sentinel slice
+        return sentinel_slice_type(zig_type(elem), trim(n.substr(1)));
       if (n == "*") // [*]T : many-item pointer
         return pointer_typet(zig_type(elem));
 
@@ -159,6 +162,12 @@ bool zig_converter::is_slice(const typet &t)
 {
   return t.is_struct() && to_struct_type(t).get("tag").as_string().rfind(
                             "zig_slice", 0) == 0;
+}
+
+bool zig_converter::is_sentinel_slice(const typet &t)
+{
+  return t.is_struct() && to_struct_type(t).get("tag").as_string().rfind(
+                            "zig_slice_sentinel_", 0) == 0;
 }
 
 BigInt zig_converter::byte_size(const typet &type) const
@@ -323,6 +332,36 @@ typet zig_converter::slice_type(const typet &elem) const
 
   struct_typet st;
   st.set("tag", "zig_slice_" + key);
+  struct_typet::componentt ptr("ptr", pointer_typet(elem));
+  ptr.set_base_name("ptr");
+  ptr.set_pretty_name("ptr");
+  st.components().push_back(ptr);
+  struct_typet::componentt len("len", size_type());
+  len.set_base_name("len");
+  len.set_pretty_name("len");
+  st.components().push_back(len);
+
+  slice_types_[key] = st;
+  return st;
+}
+
+typet zig_converter::sentinel_slice_type(
+  const typet &elem,
+  const std::string &sentinel) const
+{
+  if (sentinel.empty())
+    throw std::runtime_error("sentinel slice expects a sentinel value");
+
+  const std::string key =
+    "sentinel_" + sentinel + "_" + elem.id_string() + ":" +
+    elem.get("width").as_string();
+  auto it = slice_types_.find(key);
+  if (it != slice_types_.end())
+    return it->second;
+
+  struct_typet st;
+  st.set("tag", "zig_slice_sentinel_" + key);
+  st.set("#sentinel", sentinel);
   struct_typet::componentt ptr("ptr", pointer_typet(elem));
   ptr.set_base_name("ptr");
   ptr.set_pretty_name("ptr");
@@ -1294,11 +1333,12 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
     if (is_slice(arr.type()))
     {
       const struct_typet &st = to_struct_type(arr.type());
-      // Zig bounds rule: i < s.len. Queue it for the enclosing statement; the
-      // access itself goes through ptr into the (fixed-capacity) backing buffer.
+      // Zig bounds rule: i < s.len for normal slices; sentinel slices also
+      // permit reading the sentinel slot at i == s.len.
       exprt len = member_exprt(arr, "len", size_type());
-      pending_asserts_.push_back(
-        binary_relation_exprt(coerce(idx, size_type()), "<", len));
+      pending_asserts_.push_back(binary_relation_exprt(
+        coerce(idx, size_type()), is_sentinel_slice(arr.type()) ? "<=" : "<",
+        len));
       // Lower s[i] to *(ptr + i): a bare index over a pointer (index2t) feeds a
       // zero-width bitvector to the solver once the index is a merged/symbolic
       // value, so use pointer arithmetic + dereference instead.
@@ -1900,16 +1940,35 @@ void zig_converter::build_harness()
       main_body.copy_to_operands(code_assumet(binary_relation_exprt(
         symbol_expr(*len), "<=", from_integer(BigInt(4096), size_type()))));
 
+      exprt alloc_len = symbol_expr(*len);
+      if (is_sentinel_slice(arg.type()))
+      {
+        alloc_len = exprt(exprt::plus, size_type());
+        alloc_len.copy_to_operands(
+          symbol_expr(*len), from_integer(BigInt(1), size_type()));
+      }
+
       exprt bytes(exprt::mult, size_type());
       bytes.copy_to_operands(
-        symbol_expr(*len), from_integer(byte_size(elem), size_type()));
+        alloc_len, from_integer(byte_size(elem), size_type()));
       emit_malloc(main_body, symbol_expr(*ptr), bytes, l);
 
-      exprt empty = equality_exprt(
-        symbol_expr(*len), from_integer(BigInt(0), size_type()));
+      exprt empty =
+        equality_exprt(alloc_len, from_integer(BigInt(0), size_type()));
       exprt non_null = binary_relation_exprt(
         symbol_expr(*ptr), "notequal", gen_zero(ptr_t));
       main_body.copy_to_operands(code_assumet(or_exprt(empty, non_null)));
+
+      if (is_sentinel_slice(arg.type()))
+      {
+        exprt sentinel_addr(exprt::plus, ptr_t);
+        sentinel_addr.copy_to_operands(
+          symbol_expr(*ptr), coerce(symbol_expr(*len), index_type()));
+        exprt sentinel_value = from_integer(
+          string2integer(arg.type().get("#sentinel").as_string()), elem);
+        main_body.copy_to_operands(
+          code_assignt(dereference_exprt(sentinel_addr, ptr_t), sentinel_value));
+      }
 
       main_body.copy_to_operands(code_assignt(
         member_exprt(symbol_expr(*sl), "ptr", ptr_t), symbol_expr(*ptr)));

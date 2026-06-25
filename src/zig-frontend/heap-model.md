@@ -224,6 +224,10 @@ Phase 2e implements slice duplication:
 - This gives a distinct heap object; later writes/frees through the source slice
   do not affect the duplicate.
 
+Sentinel slices use the same fat-pointer ABI, but slice-parameter backing
+allocates one extra element and the index guard permits `s[s.len]` for the
+sentinel slot. Access beyond that still fails the Zig bounds assertion.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -286,5 +290,7 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_alloc_leak_fail` / `allocator_create_leak_fail` —
   allocator-backed slices and single-object pointers participate in ESBMC's
   existing `--memory-leak-check` diagnostics.
+- `sentinel_slice_pass` / `sentinel_slice_oob_fail` — `[:S]T` parameters get a
+  sentinel slot at `s[s.len]`; accesses beyond it are still rejected.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

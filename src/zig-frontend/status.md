@@ -128,7 +128,9 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       allocator-backed slices and single-object pointers (regression:
       `allocator_alloc_leak_fail`, `allocator_create_leak_fail`). This gives
       use-after-free, double-free, bounds, and leak checks for allocator-backed
-      slices/pointers. Sentinel slices remain.
+      slices/pointers. Sentinel slices `[:S]T` get an extra backed slot at
+      `s[s.len]` (regression: `sentinel_slice_pass`,
+      `sentinel_slice_oob_fail`).
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

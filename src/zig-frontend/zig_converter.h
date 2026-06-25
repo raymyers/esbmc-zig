@@ -29,7 +29,10 @@ private:
 
   // A Zig slice `[]T` is modelled as a fat pointer struct { [*]T ptr; usize len; }.
   typet slice_type(const typet &elem) const;
+  typet sentinel_slice_type(const typet &elem, const std::string &sentinel)
+    const;
   static bool is_slice(const typet &t);
+  static bool is_sentinel_slice(const typet &t);
 
   // A Zig optional `?T` is modelled as struct { bool has; T val; }.
   typet optional_type(const typet &elem) const;
