@@ -115,9 +115,13 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       slice backed by `malloc(n * sizeof(T))` (regression:
       `allocator_free_pass`, `allocator_free_uaf_fail`,
       `allocator_free_double_fail`, `allocator_alloc_pass`,
-      `allocator_alloc_oob_fail`), giving use-after-free, double-free, and
-      bounds checks for allocator-backed slices. `create`/`destroy`/`realloc`,
-      sentinel slices, and leak-specific tests remain.
+      `allocator_alloc_oob_fail`). `allocator.create(T)` returns an
+      error-union pointer backed by `malloc(sizeof(T))`, and
+      `allocator.destroy(ptr)` lowers to `free(ptr)` (regression:
+      `allocator_create_destroy_pass`,
+      `allocator_create_destroy_uaf_fail`). This gives use-after-free,
+      double-free, and bounds checks for allocator-backed slices/pointers.
+      `realloc`, `dupe`, sentinel slices, and leak-specific tests remain.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

@@ -1013,14 +1013,18 @@ void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
     return;
   }
 
-  if (callee == "free" || has_suffix(callee, ".free"))
+  if (
+    callee == "free" || has_suffix(callee, ".free") || callee == "destroy" ||
+    has_suffix(callee, ".destroy"))
   {
     if (args.size() != 1)
-      throw std::runtime_error("free expects one argument");
+      throw std::runtime_error("free/destroy expects one argument");
 
     exprt arg = convert_expr(args[0]);
     if (is_slice(arg.type()))
     {
+      if (callee == "destroy" || has_suffix(callee, ".destroy"))
+        throw std::runtime_error("destroy expects a pointer argument");
       const struct_typet &st = to_struct_type(arg.type());
       const typet ptr_t = st.get_component("ptr").type();
       emit_free(block, member_exprt(arg, "ptr", ptr_t), loc(call));
@@ -1031,7 +1035,7 @@ void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
       emit_free(block, arg, loc(call));
       return;
     }
-    throw std::runtime_error("free expects a pointer or slice argument");
+    throw std::runtime_error("free/destroy expects a pointer or slice argument");
   }
 
   auto it = functions.find(callee);
@@ -1522,6 +1526,44 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
   {
     const std::string callee = e.at("callee").get<std::string>();
     const json &args = e.at("args");
+
+    if (callee == "create" || has_suffix(callee, ".create"))
+    {
+      if (args.size() != 1 || args[0].at("kind") != "ident")
+        throw std::runtime_error("create expects a type");
+
+      const typet elem = zig_type(args[0].at("name").get<std::string>());
+      const typet ptr_t = pointer_typet(elem);
+      const typet result_t = error_union_type(ptr_t);
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__create" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      code_function_callt malloc_call;
+      malloc_call.lhs() = ptr;
+      malloc_call.function() = symbol_expr(malloc_symbol());
+      malloc_call.arguments().push_back(
+        from_integer(byte_size(elem), size_type()));
+      malloc_call.location() = loc(e);
+      pending_stmts_.push_back(malloc_call);
+
+      struct_exprt result(result_t);
+      result.operands().push_back(equality_exprt(ptr, gen_zero(ptr_t)));
+      result.operands().push_back(ptr);
+      return result;
+    }
 
     if (callee == "alloc" || has_suffix(callee, ".alloc"))
     {

@@ -195,6 +195,15 @@ Phase 2b implements the first allocation method:
 - The allocator receiver, alignment, exact error identity, and allocator vtable
   remain unmodelled.
 
+Phase 2c implements single-object allocation:
+
+- Recognise expression-position callees named `create` or ending in `.create`
+  and statement-position callees named `destroy` or ending in `.destroy`.
+- Lower `create(T)` to `malloc(sizeof(T))` and return the existing error-union
+  model around `*T`; lower `destroy(ptr)` to `free(ptr)`.
+- The same OOM caveats as `alloc` apply. `destroy(slice)` is rejected because
+  Zig's API expects a pointer, not a slice.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -244,5 +253,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
 - `allocator_alloc_pass` / `allocator_alloc_oob_fail` — `allocator.alloc(T, n)`
   returns an error-union slice backed by `malloc`; the allocated slice keeps
   Zig length checks and can be freed with the `free` lowering.
+- `allocator_create_destroy_pass` / `allocator_create_destroy_uaf_fail` —
+  `allocator.create(T)` returns an error-union pointer backed by `malloc`, and
+  `allocator.destroy(ptr)` routes to the shared heap deallocation checks.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.
