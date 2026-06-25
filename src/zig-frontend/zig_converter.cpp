@@ -252,6 +252,41 @@ const symbolt &zig_converter::realloc_symbol() const
   return *sym;
 }
 
+const symbolt &zig_converter::memcpy_symbol() const
+{
+  const symbolt *sym = context.find_symbol("c:@F@memcpy");
+  if (sym)
+    return *sym;
+
+  code_typet memcpy_type;
+  memcpy_type.return_type() = pointer_typet(empty_typet());
+  code_typet::argumentt dst_arg;
+  dst_arg.type() = pointer_typet(empty_typet());
+  dst_arg.cmt_base_name("dst");
+  memcpy_type.arguments().push_back(dst_arg);
+  code_typet::argumentt src_arg;
+  src_arg.type() = pointer_typet(empty_typet());
+  src_arg.cmt_base_name("src");
+  memcpy_type.arguments().push_back(src_arg);
+  code_typet::argumentt size_arg;
+  size_arg.type() = size_type();
+  size_arg.cmt_base_name("size");
+  memcpy_type.arguments().push_back(size_arg);
+
+  symbolt memcpy_sym;
+  memcpy_sym.mode = "C";
+  memcpy_sym.id = "c:@F@memcpy";
+  memcpy_sym.name = "memcpy";
+  memcpy_sym.set_type(memcpy_type);
+  memcpy_sym.is_extern = true;
+  memcpy_sym.lvalue = true;
+  memcpy_sym.file_local = false;
+  memcpy_sym.static_lifetime = true;
+
+  sym = context.move_symbol_to_context(memcpy_sym);
+  return *sym;
+}
+
 void zig_converter::emit_malloc(
   code_blockt &block,
   const exprt &lhs,
@@ -1638,6 +1673,82 @@ exprt zig_converter::convert_expr(const json &e, const typet *expected)
       exprt non_empty = binary_relation_exprt(
         len, "notequal", from_integer(BigInt(0), size_type()));
       exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+      struct_exprt result(result_t);
+      result.operands().push_back(and_exprt(non_empty, null_ptr));
+      result.operands().push_back(slice);
+      return result;
+    }
+
+    if (callee == "dupe" || has_suffix(callee, ".dupe"))
+    {
+      if (args.size() != 2 || args[0].at("kind") != "ident")
+        throw std::runtime_error("dupe expects a type and a slice");
+
+      const typet elem = zig_type(args[0].at("name").get<std::string>());
+      exprt src = convert_expr(args[1]);
+      if (!is_slice(src.type()))
+        throw std::runtime_error("dupe expects a slice argument");
+
+      const typet ptr_t = pointer_typet(elem);
+      const typet slice_t = slice_type(elem);
+      if (src.type() != slice_t)
+        throw std::runtime_error("dupe type does not match source slice");
+
+      const typet result_t = error_union_type(slice_t);
+      exprt len = member_exprt(src, "len", size_type());
+
+      symbolt ptr_sym;
+      ptr_sym.mode = "C";
+      ptr_sym.id =
+        "zig:@F@" + cur_fn + "@__dupe" + std::to_string(tmp_counter++);
+      ptr_sym.name = ptr_sym.id;
+      ptr_sym.set_type(ptr_t);
+      ptr_sym.lvalue = true;
+      ptr_sym.file_local = true;
+      ptr_sym.static_lifetime = false;
+      ptr_sym.location = loc(e);
+      ptr_sym.module = filename;
+      const symbolt *ptr_added = context.move_symbol_to_context(ptr_sym);
+      exprt ptr = symbol_expr(*ptr_added);
+      pending_stmts_.push_back(code_declt(ptr));
+
+      exprt bytes(exprt::mult, size_type());
+      bytes.copy_to_operands(len, from_integer(byte_size(elem), size_type()));
+      code_function_callt malloc_call;
+      malloc_call.lhs() = ptr;
+      malloc_call.function() = symbol_expr(malloc_symbol());
+      malloc_call.arguments().push_back(coerce(bytes, size_type()));
+      malloc_call.location() = loc(e);
+      pending_stmts_.push_back(malloc_call);
+
+      code_blockt copy_block;
+      const typet src_ptr_t =
+        to_struct_type(src.type()).get_component("ptr").type();
+      exprt src_ptr = member_exprt(src, "ptr", src_ptr_t);
+
+      exprt null_ptr = equality_exprt(ptr, gen_zero(ptr_t));
+      exprt non_empty = binary_relation_exprt(
+        len, "notequal", from_integer(BigInt(0), size_type()));
+      code_function_callt memcpy_call;
+      memcpy_call.function() = symbol_expr(memcpy_symbol());
+      memcpy_call.arguments().push_back(
+        coerce(ptr, pointer_typet(empty_typet())));
+      memcpy_call.arguments().push_back(
+        coerce(src_ptr, pointer_typet(empty_typet())));
+      memcpy_call.arguments().push_back(coerce(bytes, size_type()));
+      memcpy_call.location() = loc(e);
+      copy_block.move_to_operands(memcpy_call);
+
+      code_ifthenelset copy_if;
+      copy_if.cond() = and_exprt(non_empty, not_exprt(null_ptr));
+      copy_if.then_case() = copy_block;
+      copy_if.location() = loc(e);
+      pending_stmts_.push_back(copy_if);
+
+      struct_exprt slice(slice_t);
+      slice.operands().push_back(ptr);
+      slice.operands().push_back(len);
+
       struct_exprt result(result_t);
       result.operands().push_back(and_exprt(non_empty, null_ptr));
       result.operands().push_back(slice);

@@ -214,6 +214,16 @@ Phase 2d implements slice reallocation:
 - The core realloc model owns old-pointer invalidation and preserved-data
   copying semantics.
 
+Phase 2e implements slice duplication:
+
+- Recognise expression-position callees named `dupe` or ending in `.dupe`.
+- Require `dupe(T, src)` where `src` is a `[]T` slice.
+- Lower to `malloc(src.len * sizeof(T))`, copy bytes through the C `memcpy`
+  wrapper only when allocation succeeds, then return the existing error-union
+  model around a new slice `{ .ptr = p, .len = src.len }`.
+- This gives a distinct heap object; later writes/frees through the source slice
+  do not affect the duplicate.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -270,5 +280,8 @@ use-after-free / double-free / leak detection for Zig allocation code.
   `allocator.realloc(slice, n)` returns an error-union slice backed by
   `realloc`; old-slice use after successful reallocation is reported by core
   checks.
+- `allocator_dupe_pass` / `allocator_dupe_independent_fail` —
+  `allocator.dupe(T, src)` returns an error-union slice backed by a fresh
+  `malloc` object and guarded `memcpy` copy.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

@@ -122,9 +122,11 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       `allocator_create_destroy_uaf_fail`). `allocator.realloc(slice, n)`
       returns an error-union slice backed by `realloc(n * sizeof(T))`
       (regression: `allocator_realloc_pass`,
-      `allocator_realloc_old_uaf_fail`). This gives use-after-free,
+      `allocator_realloc_old_uaf_fail`). `allocator.dupe(T, src)` returns an
+      independent malloc-backed slice copy (regression: `allocator_dupe_pass`,
+      `allocator_dupe_independent_fail`). This gives use-after-free,
       double-free, and bounds checks for allocator-backed slices/pointers.
-      `dupe`, sentinel slices, and leak-specific tests remain.
+      Sentinel slices and leak-specific tests remain.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is
