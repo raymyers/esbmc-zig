@@ -4,7 +4,10 @@
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/expr_util.h>
+#include <util/migrate.h>
+#include <util/namespace.h>
 #include <util/std_types.h>
+#include <util/type_byte_size.h>
 
 #include <cctype>
 #include <stdexcept>
@@ -29,6 +32,32 @@ static std::string trim(const std::string &s)
   while (e > b && isspace(static_cast<unsigned char>(s[e - 1])))
     --e;
   return s.substr(b, e - b);
+}
+
+static void add_global_static_variable(
+  contextt &ctx,
+  const typet &type,
+  const std::string &name)
+{
+  const std::string id = "c:@" + name;
+  if (ctx.find_symbol(id))
+    return;
+
+  symbolt symbol;
+  symbol.mode = "C";
+  symbol.set_type(type);
+  symbol.name = name;
+  symbol.id = id;
+  symbol.lvalue = true;
+  symbol.static_lifetime = true;
+  symbol.is_extern = false;
+  symbol.file_local = false;
+
+  exprt value = gen_zero(type, true);
+  value.zero_initializer(true);
+  symbol.set_value(std::move(value));
+
+  ctx.move_symbol_to_context(symbol);
 }
 
 typet zig_converter::zig_type(const std::string &name) const
@@ -124,6 +153,53 @@ bool zig_converter::is_slice(const typet &t)
 {
   return t.is_struct() && to_struct_type(t).get("tag").as_string().rfind(
                             "zig_slice", 0) == 0;
+}
+
+BigInt zig_converter::byte_size(const typet &type) const
+{
+  namespacet ns(context);
+  return type_byte_size(migrate_type(type), &ns);
+}
+
+const symbolt &zig_converter::malloc_symbol() const
+{
+  const symbolt *sym = context.find_symbol("c:@F@malloc");
+  if (sym)
+    return *sym;
+
+  code_typet malloc_type;
+  malloc_type.return_type() = pointer_typet(empty_typet());
+  code_typet::argumentt size_arg;
+  size_arg.type() = size_type();
+  size_arg.cmt_base_name("size");
+  malloc_type.arguments().push_back(size_arg);
+
+  symbolt malloc_sym;
+  malloc_sym.mode = "C";
+  malloc_sym.id = "c:@F@malloc";
+  malloc_sym.name = "malloc";
+  malloc_sym.set_type(malloc_type);
+  malloc_sym.is_extern = true;
+  malloc_sym.lvalue = true;
+  malloc_sym.file_local = false;
+  malloc_sym.static_lifetime = true;
+
+  sym = context.move_symbol_to_context(malloc_sym);
+  return *sym;
+}
+
+void zig_converter::emit_malloc(
+  code_blockt &block,
+  const exprt &lhs,
+  const exprt &bytes,
+  const locationt &location) const
+{
+  code_function_callt call;
+  call.lhs() = lhs;
+  call.function() = symbol_expr(malloc_symbol());
+  call.arguments().push_back(coerce(bytes, size_type()));
+  call.location() = location;
+  block.move_to_operands(call);
 }
 
 typet zig_converter::slice_type(const typet &elem) const
@@ -246,6 +322,12 @@ exprt zig_converter::to_bool(const exprt &e) const
 void zig_converter::convert()
 {
   filename = ast.value("filename", std::string("zig"));
+
+  const array_typet bool_array(bool_type(), exprt("infinity"));
+  add_global_static_variable(context, bool_array, "__ESBMC_alloc");
+  add_global_static_variable(context, bool_array, "__ESBMC_is_dynamic");
+  add_global_static_variable(
+    context, array_typet(size_type(), exprt("infinity")), "__ESBMC_alloc_size");
 
   // Named struct types must exist before functions reference them.
   if (ast.contains("types"))
@@ -1450,32 +1532,36 @@ void zig_converter::build_harness()
   {
     if (is_slice(arg.type()))
     {
-      // Back the slice with a fixed-capacity buffer and a nondet length bounded
-      // by it: pass { ptr: &backing[0], len }, assume(len <= cap). Slice indexing
-      // reads/writes the backing; the `i < len` Zig bound is asserted separately
-      // (see the slice case in convert_expr). cap bounds the verification, like
-      // an unwind bound. (A symbolic-length backing is the cleaner model but is
-      // not yet handled by symex.)
-      const unsigned SLICE_CAP = 4096;
+      // Back the slice with ESBMC's core heap model: pass
+      // { ptr: malloc(len * sizeof(elem)), len }. Slice indexing still emits
+      // Zig's `i < len` assertion separately (see the slice case in
+      // convert_expr); the malloc object adds core pointer/object bounds.
       const struct_typet &st = to_struct_type(arg.type());
       const typet ptr_t = st.get_component("ptr").type();
       const typet elem = ptr_t.subtype();
 
-      const symbolt *backing = make_local(
-        array_typet(elem, from_integer(BigInt(SLICE_CAP), size_type())));
       const symbolt *len = make_local(size_type());
-      main_body.copy_to_operands(code_assumet(binary_relation_exprt(
-        symbol_expr(*len), "<=", from_integer(BigInt(SLICE_CAP), size_type()))));
+      const symbolt *ptr = make_local(ptr_t);
       const symbolt *sl = make_local(arg.type());
 
-      exprt first =
-        index_exprt(symbol_expr(*backing), from_integer(BigInt(0), index_type()));
+      main_body.copy_to_operands(code_assumet(binary_relation_exprt(
+        symbol_expr(*len), "<=", from_integer(BigInt(4096), size_type()))));
+
+      exprt bytes(exprt::mult, size_type());
+      bytes.copy_to_operands(
+        symbol_expr(*len), from_integer(byte_size(elem), size_type()));
+      emit_malloc(main_body, symbol_expr(*ptr), bytes, l);
+
+      exprt empty = equality_exprt(
+        symbol_expr(*len), from_integer(BigInt(0), size_type()));
+      exprt non_null = binary_relation_exprt(
+        symbol_expr(*ptr), "notequal", gen_zero(ptr_t));
+      main_body.copy_to_operands(code_assumet(or_exprt(empty, non_null)));
+
       main_body.copy_to_operands(code_assignt(
-        member_exprt(symbol_expr(*sl), "ptr", ptr_t),
-        address_of_exprt(first)));
+        member_exprt(symbol_expr(*sl), "ptr", ptr_t), symbol_expr(*ptr)));
       main_body.copy_to_operands(code_assignt(
-        member_exprt(symbol_expr(*sl), "len", size_type()),
-        symbol_expr(*len)));
+        member_exprt(symbol_expr(*sl), "len", size_type()), symbol_expr(*len)));
       call.arguments().push_back(symbol_expr(*sl));
     }
     else

@@ -70,6 +70,13 @@ private:
 
   // Build __ESBMC_main: call the entry function with nondet arguments.
   void build_harness();
+  BigInt byte_size(const typet &type) const;
+  const symbolt &malloc_symbol() const;
+  void emit_malloc(
+    code_blockt &block,
+    const exprt &lhs,
+    const exprt &bytes,
+    const locationt &location) const;
 
   contextt &context;
   const nlohmann::json &ast;

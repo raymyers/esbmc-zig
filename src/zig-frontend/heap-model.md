@@ -140,10 +140,53 @@ via its adjust pass (index scaling / typing) that the hand-built `plus` likely
 omits. Compounding constraint: the deref was *deliberately* `*(ptr+i)` because
 `index`-over-pointer crashed Z3 on merged/symbolic indices (status.md slice note).
 
-Next step (frontend): dump the Zig GOTO (`--goto-functions-only`) for an indexed
-slice and diff the deref node against the C frontend's, or gdb the segfault —
-then build the slice deref the way the C adjust pass does. Until then the
-fixed-capacity backing stays (suite green).
+Next step for the alternate alloca prototype: dump the Zig GOTO
+(`--goto-functions-only`) for an indexed slice and diff the deref node against
+the C frontend's, or gdb the segfault — then build the slice deref the way the C
+adjust pass does. Phase 1 does not depend on this path: it uses the shared
+`malloc` model for slice-parameter backing.
+
+## Implementation notes for Route A
+
+Phase 1 implements the heap model in the slice-parameter harness:
+
+1. Add the heap-tracking globals (`__ESBMC_alloc`, `__ESBMC_is_dynamic`,
+   `__ESBMC_alloc_size`) to the Zig context, matching the Python/Jimple
+   frontend setup.
+2. Link the shared C model in `zig_languaget::final` by calling
+   `add_cprover_library(context, this)`. This is a prerequisite for
+   `malloc`, `free`, `memcpy`, and later allocator helpers.
+3. Emit `malloc(size_t)` in the harness and let goto-convert lower it through
+   the same `do_malloc` path as C.
+4. Replace only slice-parameter backing. Keep the slice fat-pointer ABI
+   unchanged: `{ ptr: [*]T, len: usize }`.
+5. Compute allocation size in bytes with overflow in mind:
+   `len * sizeof(T)`. At first, use the same unsigned arithmetic ESBMC already
+   uses for sizes; a follow-up can add overflow assertions if Zig safety mode is
+   meant to check allocation-size overflow.
+6. Assign `ptr = @ptrCast(malloc(bytes))` and `len = nondet_len`. The current
+   harness keeps `len <= 4096`, so length is symbolic but bounded like other
+   ESBMC exploration limits. If
+   `malloc(0)` can be null under the active options, indexing remains protected
+   by `i < len`, so a zero-length slice should never dereference the pointer.
+7. Keep all existing slice bounds assertions. The core heap bounds check is an
+   additional object-size check, not a replacement for Zig's `i < s.len` rule.
+
+Do not model Zig allocator values or vtables in Phase 1. The harness calls
+the C model directly because slice parameters are already synthetic values.
+
+## Regression shape
+
+For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
+existing function-parameter harness:
+
+- pass: `fn entry(s: []u8, i: usize) void { if (i < s.len) _ = s[i]; }`
+- fail: `fn entry(s: []u8) void { _ = s[s.len]; }`
+
+The fail case should report the hoisted Zig bounds assertion. A separate
+regression can be added later for core object bounds if the harness creates a
+slice whose `.len` is intentionally inconsistent with the allocated object, but
+normal Zig slice construction should not do that.
 
 ## Phasing
 
@@ -172,7 +215,7 @@ use-after-free / double-free / leak detection for Zig allocation code.
   type for aggregates (`type_byte_size`). Confirm the `#size`
   bytes-vs-element-count convention against `symex_mem` during Phase 1.
 
-## Regression coverage to add
+## Regression coverage
 
 - `slice_symlen_pass` / `_fail` — a property over a symbolic-length slice param.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,

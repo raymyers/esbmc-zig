@@ -99,22 +99,19 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       every `[256]+` lookup table, the core of every decoder.
 - [x] **Slices `[]T`** — fat-pointer `{ptr, len}` model, `.len`, bounded
       indexing with a hoisted `i < len` check (regression: `slice_len`,
-      `slice_index_pass`, `slice_index_fail`). Slice parameters get a
-      fixed-capacity nondet backing with `assume(len <= cap)`; `s[i]` lowers to
+      `slice_index_pass`, `slice_index_fail`). Slice parameters get a nondet
+      length and heap backing via ESBMC's core `malloc` model; `s[i]` lowers to
       `*(ptr + i)` (deref, not index-over-pointer, which crashed Z3 on
       merged/symbolic indices — regression: `slice_mutidx`) and the Zig length
       bound is asserted separately.
-      *(A symbolic-length backing is the cleaner model but currently crashes
-      symex — see P0 follow-ups.)*
 - [x] Slicing `a[i..j]` / `a[i..]` of an array or slice → a sub-slice, with
       `i <= j <= len` asserted (regression: `slice_subslice`,
       `slice_subslice_oob`)
-- [ ] Symbolic-length backing (drop the fixed-cap `assume`); sentinel slices.
-      **Design: [heap-model.md](heap-model.md)** — lower slice backing and Zig
-      allocators (`alloc`/`free`/`create`/`destroy`) onto ESBMC's shared core
-      heap model (`symex_malloc`/`code_free`), which gives symbolic length +
-      use-after-free / double-free / leak detection for free. Phase 1 (symbolic
-      slice backing) also fixes the VLA-backing symex crash noted above.
+- [x] Symbolic-length slice backing with a bounded harness length (drop the
+      fixed-cap backing array) — **Design: [heap-model.md](heap-model.md)**.
+- [ ] Sentinel slices; Zig allocators (`alloc`/`free`/`create`/`destroy`) on
+      ESBMC's shared core heap model (`symex_malloc`/`code_free`), for
+      use-after-free / double-free / leak detection.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

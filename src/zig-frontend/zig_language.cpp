@@ -1,5 +1,6 @@
 #include <zig-frontend/zig_language.h>
 #include <zig-frontend/zig_converter.h>
+#include <c2goto/cprover_library.h>
 #include <util/message.h>
 #include <util/filesystem.h>
 #include <util/c_expr2string.h>
@@ -134,8 +135,9 @@ bool zig_languaget::parse(const std::string &path)
   return false;
 }
 
-bool zig_languaget::final(contextt &)
+bool zig_languaget::final(contextt &context)
 {
+  add_cprover_library(context, this);
   return false;
 }
 
