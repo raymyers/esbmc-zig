@@ -72,10 +72,15 @@ private:
   void build_harness();
   BigInt byte_size(const typet &type) const;
   const symbolt &malloc_symbol() const;
+  const symbolt &free_symbol() const;
   void emit_malloc(
     code_blockt &block,
     const exprt &lhs,
     const exprt &bytes,
+    const locationt &location) const;
+  void emit_free(
+    code_blockt &block,
+    const exprt &ptr,
     const locationt &location) const;
 
   contextt &context;

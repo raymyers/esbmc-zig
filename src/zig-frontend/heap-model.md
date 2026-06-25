@@ -175,6 +175,15 @@ Phase 1 implements the heap model in the slice-parameter harness:
 Do not model Zig allocator values or vtables in Phase 1. The harness calls
 the C model directly because slice parameters are already synthetic values.
 
+Phase 2a implements the first allocator method:
+
+- Recognise statement-position callees named `free` or ending in `.free`.
+- Require exactly one argument; slices lower to `free(slice.ptr)`, while raw
+  pointer arguments lower to `free(ptr)`.
+- The allocator receiver is still ignored and no allocator vtable is modelled.
+  This is enough to route use-after-free and double-free checks through the
+  shared core heap model for heap-backed slices.
+
 ## Regression shape
 
 For the Phase 1 landing tests, avoid depending on allocator syntax. Exercise the
@@ -218,5 +227,7 @@ use-after-free / double-free / leak detection for Zig allocation code.
 ## Regression coverage
 
 - `slice_symlen_pass` / `_fail` — a property over a symbolic-length slice param.
+- `allocator_free_pass` / `allocator_free_uaf_fail` — allocator free syntax
+  routed to the shared heap model; use-after-free is reported by core checks.
 - `alloc_use_after_free_fail`, `alloc_double_free_fail`, `alloc_leak_fail`,
   `alloc_ok_pass` — once Phase 2 lands.

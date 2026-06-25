@@ -109,9 +109,12 @@ The roadmap below is sequenced by that target and replaces the earlier generic
       `slice_subslice_oob`)
 - [x] Symbolic-length slice backing with a bounded harness length (drop the
       fixed-cap backing array) — **Design: [heap-model.md](heap-model.md)**.
-- [ ] Sentinel slices; Zig allocators (`alloc`/`free`/`create`/`destroy`) on
-      ESBMC's shared core heap model (`symex_malloc`/`code_free`), for
-      use-after-free / double-free / leak detection.
+- [~] Zig allocators on ESBMC's shared core heap model
+      (`symex_malloc`/`code_free`): `allocator.free(slice)` now lowers to
+      `free(slice.ptr)` (regression: `allocator_free_pass`,
+      `allocator_free_uaf_fail`), giving use-after-free checks for
+      heap-backed slice parameters. `alloc`/`create`/`destroy`/`realloc`,
+      sentinel slices, double-free/leak-specific tests remain.
 
 ### P1 — turn slices into verifiable transcoders (codec content)
 - [x] **Bitwise + shifts** `& | ^ ~ << >>` — direct bitvector ops; `>>` is

@@ -34,6 +34,12 @@ static std::string trim(const std::string &s)
   return s.substr(b, e - b);
 }
 
+static bool has_suffix(const std::string &s, const std::string &suffix)
+{
+  return s.size() >= suffix.size() &&
+         s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 static void add_global_static_variable(
   contextt &ctx,
   const typet &type,
@@ -188,6 +194,33 @@ const symbolt &zig_converter::malloc_symbol() const
   return *sym;
 }
 
+const symbolt &zig_converter::free_symbol() const
+{
+  const symbolt *sym = context.find_symbol("c:@F@free");
+  if (sym)
+    return *sym;
+
+  code_typet free_type;
+  free_type.return_type() = empty_typet();
+  code_typet::argumentt ptr_arg;
+  ptr_arg.type() = pointer_typet(empty_typet());
+  ptr_arg.cmt_base_name("ptr");
+  free_type.arguments().push_back(ptr_arg);
+
+  symbolt free_sym;
+  free_sym.mode = "C";
+  free_sym.id = "c:@F@free";
+  free_sym.name = "free";
+  free_sym.set_type(free_type);
+  free_sym.is_extern = true;
+  free_sym.lvalue = true;
+  free_sym.file_local = false;
+  free_sym.static_lifetime = true;
+
+  sym = context.move_symbol_to_context(free_sym);
+  return *sym;
+}
+
 void zig_converter::emit_malloc(
   code_blockt &block,
   const exprt &lhs,
@@ -198,6 +231,18 @@ void zig_converter::emit_malloc(
   call.lhs() = lhs;
   call.function() = symbol_expr(malloc_symbol());
   call.arguments().push_back(coerce(bytes, size_type()));
+  call.location() = location;
+  block.move_to_operands(call);
+}
+
+void zig_converter::emit_free(
+  code_blockt &block,
+  const exprt &ptr,
+  const locationt &location) const
+{
+  code_function_callt call;
+  call.function() = symbol_expr(free_symbol());
+  call.arguments().push_back(coerce(ptr, pointer_typet(empty_typet())));
   call.location() = location;
   block.move_to_operands(call);
 }
@@ -966,6 +1011,27 @@ void zig_converter::convert_call_stmt(const json &call, code_blockt &block)
     a.location() = loc(call);
     block.move_to_operands(a);
     return;
+  }
+
+  if (callee == "free" || has_suffix(callee, ".free"))
+  {
+    if (args.size() != 1)
+      throw std::runtime_error("free expects one argument");
+
+    exprt arg = convert_expr(args[0]);
+    if (is_slice(arg.type()))
+    {
+      const struct_typet &st = to_struct_type(arg.type());
+      const typet ptr_t = st.get_component("ptr").type();
+      emit_free(block, member_exprt(arg, "ptr", ptr_t), loc(call));
+      return;
+    }
+    if (arg.type().is_pointer())
+    {
+      emit_free(block, arg, loc(call));
+      return;
+    }
+    throw std::runtime_error("free expects a pointer or slice argument");
   }
 
   auto it = functions.find(callee);
